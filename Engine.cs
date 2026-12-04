@@ -162,15 +162,48 @@ public sealed class Engine : IDisposable
 
     // --- pipe server -------------------------------------------------------------
 
+    /// <summary>
+    /// One connected UI. Sends never block the caller: messages go into a small queue that a
+    /// background task drains. A client that stops reading fills its queue and is dropped, so it
+    /// can never stall the control loop or other clients.
+    /// </summary>
     sealed class Client
     {
-        readonly StreamWriter _w;
-        public Client(Stream s) => _w = new StreamWriter(s, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+        readonly Stream _pipe;
+        readonly System.Threading.Channels.Channel<string> _out =
+            System.Threading.Channels.Channel.CreateBounded<string>(new System.Threading.Channels.BoundedChannelOptions(32)
+            { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropWrite, SingleReader = true });
         public bool Dead { get; private set; }
+
+        public Client(Stream pipe) { _pipe = pipe; _ = WriteLoop(); }
+
         public void Send(string json)
         {
             if (Dead) return;
-            try { lock (_w) _w.WriteLine(json); } catch { Dead = true; }
+            if (!_out.Writer.TryWrite(json) || _out.Reader.Count >= 32) Kill(); // stuck reader
+        }
+
+        public void Kill()
+        {
+            if (Dead) return;
+            Dead = true;
+            _out.Writer.TryComplete();
+            try { _pipe.Dispose(); } catch { } // also breaks the read loop
+        }
+
+        async Task WriteLoop()
+        {
+            var w = new StreamWriter(_pipe, new UTF8Encoding(false)) { NewLine = "\n" };
+            try
+            {
+                await foreach (var json in _out.Reader.ReadAllAsync())
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await w.WriteLineAsync(json.AsMemory(), cts.Token);
+                    await w.FlushAsync(cts.Token);
+                }
+            }
+            catch { Kill(); }
         }
     }
 
@@ -232,7 +265,7 @@ public sealed class Engine : IDisposable
         finally
         {
             lock (_clients) _clients.Remove(c);
-            pipe.Dispose();
+            c.Kill();
         }
     }
 

@@ -36,8 +36,8 @@ public class MainForm : Form
     bool _exiting, _webReady;
 
     NamedPipeClientStream? _pipe;
-    StreamWriter? _writer;
-    readonly object _sendLock = new();
+    /// <summary>Outgoing queue for the current connection; null while disconnected.</summary>
+    System.Threading.Channels.Channel<string>? _out;
 
     // cached for the tray
     List<(string id, string name)> _profiles = new();
@@ -136,7 +136,7 @@ public class MainForm : Form
         {
             case "ready":
                 _webReady = true;
-                if (_writer != null) SendToService(json); else PostOffline();
+                if (_out != null) SendToService(json); else PostOffline();
                 break;
             case "startup":
                 var on = (bool?)m!["on"] ?? false;
@@ -175,7 +175,10 @@ public class MainForm : Form
             catch { pipe.Dispose(); await Task.Delay(1500); continue; }
 
             _pipe = pipe;
-            lock (_sendLock) _writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+            var outQ = System.Threading.Channels.Channel.CreateBounded<string>(new System.Threading.Channels.BoundedChannelOptions(64)
+                { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest, SingleReader = true });
+            _out = outQ;
+            _ = WriteLoop(pipe, outQ); // writes happen off the UI thread, so the window never freezes
             if (_webReady) SendToService("{\"cmd\":\"ready\"}");
             try
             {
@@ -185,7 +188,8 @@ public class MainForm : Form
                     OnServiceMessage(line);
             }
             catch { }
-            lock (_sendLock) _writer = null;
+            _out = null;
+            outQ.Writer.TryComplete();
             _pipe = null;
             pipe.Dispose();
             if (!_exiting) { PostOffline(); _tray.Text = "FanDeck · service not running"; }
@@ -193,12 +197,20 @@ public class MainForm : Form
         }
     }
 
-    void SendToService(string json)
+    void SendToService(string json) => _out?.Writer.TryWrite(json);
+
+    static async Task WriteLoop(Stream pipe, System.Threading.Channels.Channel<string> q)
     {
-        lock (_sendLock)
+        var w = new StreamWriter(pipe, new UTF8Encoding(false)) { NewLine = "\n" };
+        try
         {
-            try { _writer?.WriteLine(json); } catch { }
+            await foreach (var json in q.Reader.ReadAllAsync())
+            {
+                await w.WriteLineAsync(json).ConfigureAwait(false);
+                await w.FlushAsync().ConfigureAwait(false);
+            }
         }
+        catch { try { pipe.Dispose(); } catch { } } // breaks the read loop -> reconnect
     }
 
     void OnServiceMessage(string line)
@@ -261,7 +273,7 @@ public class MainForm : Form
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
-        if (Visible && _writer != null) SendToService("{\"cmd\":\"ready\"}"); // refresh after being hidden
+        if (Visible && _out != null) SendToService("{\"cmd\":\"ready\"}"); // refresh after being hidden
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
