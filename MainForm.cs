@@ -156,11 +156,13 @@ public class MainForm : Form
         }
     }
 
-    void PostOffline() => PostToPage(new JsonObject
+    void PostOffline()
     {
-        ["type"] = "offline",
-        ["installed"] = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\FanDeck") != null,
-    }.ToJsonString());
+        bool installed = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\FanDeck") != null;
+        bool running = false;
+        try { using var sc = new System.ServiceProcess.ServiceController("FanDeck"); running = sc.Status == System.ServiceProcess.ServiceControllerStatus.Running; } catch { }
+        PostToPage(new JsonObject { ["type"] = "offline", ["installed"] = installed, ["running"] = running }.ToJsonString());
+    }
 
     // --- service connection ----------------------------------------------------
 

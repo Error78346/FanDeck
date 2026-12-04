@@ -75,12 +75,13 @@ function renderOffline() {
   document.body.classList.add('is-offline');
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'view-offline'));
   $('#banners').innerHTML = ''; $('#status').innerHTML = '<span>Waiting for the FanDeck service…</span>';
-  $('#view-offline').innerHTML = `<div class="offline-card card">
-    <h2>${offline.installed ? 'The FanDeck service isn\'t running' : 'The FanDeck service isn\'t installed'}</h2>
-    <p>${offline.installed
-      ? 'Fan control runs in a background service that starts with Windows. It looks stopped right now, so your fans are on the BIOS curve.'
-      : 'Fan control runs in a background service that the FanDeck installer sets up. Reinstall FanDeck to add it.'}</p>
-    ${offline.installed ? '<button class="btn primary" data-act="start-service">Start service</button><span class="sub" style="margin-left:10px">asks for admin once</span>' : ''}
+  const [title, text, canStart] = !offline.installed
+    ? ['The FanDeck service isn\'t installed', 'Fan control runs in a background service that the FanDeck installer sets up. Reinstall FanDeck to add it.', false]
+    : offline.running
+      ? ['Connecting to the FanDeck service…', 'The service is running but hasn\'t answered yet. It can take a few seconds after boot while it finds the fan chip.', false]
+      : ['The FanDeck service isn\'t running', 'Fan control runs in a background service that starts with Windows. It looks stopped right now, so your fans are on the BIOS curve.', true];
+  $('#view-offline').innerHTML = `<div class="offline-card card"><h2>${title}</h2><p>${text}</p>
+    ${canStart ? '<button class="btn primary" data-act="start-service">Start service</button><span class="sub" style="margin-left:10px">asks for admin once</span>' : ''}
   </div>`;
 }
 

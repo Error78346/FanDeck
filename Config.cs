@@ -108,6 +108,9 @@ public class AppConfig
         Converters = { new JsonStringEnumConverter() },
     };
 
+    /// <summary>Same shape, one line: the pipe protocol is newline-delimited.</summary>
+    public static readonly JsonSerializerOptions WireOpts = new(Opts) { WriteIndented = false };
+
     public static AppConfig Load(HardwareService hw)
     {
         AppConfig? cfg = null;

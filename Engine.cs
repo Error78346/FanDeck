@@ -79,7 +79,7 @@ public sealed class Engine : IDisposable
 
     // --- messages ----------------------------------------------------------------
 
-    static string Json(object o) => JsonSerializer.Serialize(o, AppConfig.Opts);
+    static string Json(object o) => JsonSerializer.Serialize(o, AppConfig.WireOpts);
 
     object Init() => new
     {
