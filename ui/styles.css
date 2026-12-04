@@ -197,3 +197,7 @@ body.is-offline #profilebar, body.is-offline #tabs { visibility: hidden; }
 .toast { background: #262626; border-left: 4px solid var(--accent); padding: 10px 14px; border-radius: 4px; box-shadow: 0 6px 20px #0009; max-width: 380px; animation: toastin .18s ease-out; }
 .toast.err { border-left-color: var(--bad); }
 @keyframes toastin { from { transform: translateY(-8px); opacity: 0; } }
+
+.card.fan.dim { opacity: .55; }
+.card.fan.dim:hover { opacity: .85; }
+

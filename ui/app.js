@@ -17,13 +17,15 @@ const ICON = {
   flat: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 20h18M3 20V4"/><path d="M5 11h15"/></svg>',
   mix: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 20h18M3 20V4"/><path d="M5 16l6-6 4 3 5-7"/><path d="M5 9l5 4 4-1 6 3" opacity=".55"/></svg>',
   warn: '<svg viewBox="0 0 24 24"><path d="M12 3l10 18H2L12 3z"/><path d="M12 10v5M12 18v.5"/></svg>',
+  hide: '<svg viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-3.1 3.7M6.3 7.6A16 16 0 0 0 2.5 12S6 18 12 18a9.3 9.3 0 0 0 4.2-1"/><path d="M9.9 10a3 3 0 0 0 4.1 4.1"/></svg>',
+  show: '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="3"/></svg>',
   dup: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/></svg>',
 };
 
 let cfg = null, hw = null, env = null, live = null;
 let view = 'controls';
 let renaming = null;          // "fan:<id>" | "curve:<id>" while an inline rename is open
-let showAll = false;          // show unconnected headers this session
+let showAll = false;          // show hidden + unconnected headers this session
 let offline = null;           // set while the FanDeck service can't be reached
 
 // ---------------------------------------------------------------- bridge
@@ -114,14 +116,20 @@ function nameBlock(kind, id, name) {
 }
 
 function renderControls() {
-  const fans = hw.fans.filter((f) => showAll || !cfg.hideUnconnected || connected(f));
-  const hidden = hw.fans.length - fans.length;
+  cfg.hiddenFans ??= [];
+  const userHidden = (f) => cfg.hiddenFans.includes(f.id);
+  const isHidden = (f) => userHidden(f) || (cfg.hideUnconnected && !connected(f));
+  const fans = hw.fans.filter((f) => showAll || !isHidden(f));
+  const hidden = hw.fans.filter(isHidden).length;
   const curves = profile().curves;
   const card = (f) => {
     const a = assign(f.id);
     const renamed = cfg.fanNames[f.id];
-    return `<div class="card fan ${a.enabled ? 'on' : ''}" data-fan="${esc(f.id)}">
-      <div class="card-head">${f.isGpu ? ICON.gpu : ICON.fan}${nameBlock('fan', f.id, fanName(f))}
+    const hideBtn = userHidden(f)
+      ? `<button class="icon-btn" data-act="fan-unhide" title="Show this header again">${ICON.show}</button>`
+      : `<button class="icon-btn" data-act="fan-hide" title="Hide this header (e.g. it doesn't exist on your board)">${ICON.hide}</button>`;
+    return `<div class="card fan ${a.enabled ? 'on' : ''} ${isHidden(f) ? 'dim' : ''}" data-fan="${esc(f.id)}">
+      <div class="card-head">${f.isGpu ? ICON.gpu : ICON.fan}${nameBlock('fan', f.id, fanName(f))}${hideBtn}
         <label class="sw" title="${a.enabled ? 'FanDeck controls this fan' : 'BIOS controls this fan'}"><input type="checkbox" data-act="enable" ${a.enabled ? 'checked' : ''}><span></span></label>
       </div>
       <div class="sub">${renamed ? esc(f.defaultName) + ' header' : f.isGpu ? 'Graphics card' : 'Motherboard header'}</div>
@@ -135,7 +143,8 @@ function renderControls() {
   };
   $('#view-controls').innerHTML = `
     <div class="sec"><h3>Controls</h3><span class="count">${fans.length} fan${fans.length === 1 ? '' : 's'} · switch one on to let the profile's curve drive it</span><span class="sp"></span>
-      ${hidden || showAll ? `<button class="btn" data-act="toggle-all">${showAll ? 'Hide unconnected' : `Show ${hidden} unconnected`}</button>` : ''}</div>
+      ${hidden ? `<button class="btn" data-act="toggle-all">${showAll ? 'Done' : `Show ${hidden} hidden`}</button>` : ''}</div>
+    ${showAll ? '<div class="sub" style="margin:-4px 0 12px">Dimmed headers are hidden: unused, or not wired up on your board (the fan chip has more channels than most boards have headers). Use the eye button to hide or show one.</div>' : ''}
     <div class="grid">${fans.map(card).join('')}</div>`;
 }
 
@@ -363,6 +372,14 @@ document.addEventListener('click', (e) => {
   switch (act) {
     case 'rename': renaming = btn.dataset.target; return render();
     case 'toggle-all': showAll = !showAll; return render();
+    case 'fan-hide': {
+      // A hidden header shouldn't be driven out of sight: hand it back to the BIOS everywhere.
+      const id = fanEl.dataset.fan;
+      cfg.hiddenFans = [...new Set([...(cfg.hiddenFans ?? []), id])];
+      for (const p of cfg.profiles) if (p.controls[id]) p.controls[id].enabled = false;
+      return commit();
+    }
+    case 'fan-unhide': cfg.hiddenFans = (cfg.hiddenFans ?? []).filter((x) => x !== fanEl.dataset.fan); return commit();
     case 'profile-rename': return ask('Rename profile', profile().name, (v) => { profile().name = v; commit(); });
     case 'profile-new': return ask('New profile', uniqueName('New profile', cfg.profiles.map((p) => p.name)), (v) => {
       const p = { id: uid(), name: v, curves: [defaultCurve('CPU')], controls: {} };
@@ -519,7 +536,7 @@ if (!host) {
     mk('Balanced', [[35, 30], [55, 45], [68, 65], [78, 85], [85, 100]], [[35, 35], [60, 45], [75, 70], [85, 100]]),
     mk('Performance', [[30, 45], [50, 60], [65, 85], [75, 100]], [[30, 50], [55, 65], [70, 90], [78, 100]]),
   ];
-  mock = { cfg: { version: 2, profiles, activeProfileId: profiles[1].id, fanNames: {}, hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
+  mock = { cfg: { version: 2, profiles, activeProfileId: profiles[1].id, fanNames: {}, hiddenFans: [], hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
   onHost({ type: 'init', config: mock.cfg,
     hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps },
     env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' } });

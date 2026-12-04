@@ -86,6 +86,8 @@ public class AppConfig
     /// <summary>Fan names are global: the header doesn't change between profiles.</summary>
     public Dictionary<string, string> FanNames { get; set; } = new();
     public bool HideUnconnected { get; set; } = true;
+    /// <summary>Headers the user hid, e.g. chip channels the board doesn't actually wire up.</summary>
+    public List<string> HiddenFans { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>
     public float PanicTemp { get; set; } = 90;
     public float RampDownPerSec { get; set; } = 3;
