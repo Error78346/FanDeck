@@ -9,6 +9,12 @@ const fmt = (v, d = 0) => (v == null || Number.isNaN(v) ? '—' : Number(v).toFi
 
 const ICON = {
   fan: '<svg class="ic fan-ic" viewBox="0 0 24 24"><g class="blades"><path d="M12 12c0-4 1-8 4-8s3 4-4 8z"/><path d="M12 12c3.5 2 6 5.4 4.5 8s-5 .2-4.5-8z"/><path d="M12 12c-3.5 2-7.6 2.6-8.5 0s3.5-4 8.5 0z"/></g><circle cx="12" cy="12" r="1.4"/></svg>',
+  // Stock tower-less CPU cooler: octagonal shroud, round fan, seven swept blades.
+  cooler: '<svg class="ic fan-ic" viewBox="0 0 24 24"><path d="M7 2.5h10l4.5 4.5v10L17 21.5H7L2.5 17V7z"/><circle cx="12" cy="12" r="7.2"/><g class="blades">' +
+    [0, 51.4, 102.8, 154.2, 205.6, 257, 308.4].map((r) => `<path d="M12 12c.2-2.2 1.2-4 3-4.6" transform="rotate(${r} 12 12)"/>`).join('') +
+    '</g><circle cx="12" cy="12" r="1.9" fill="currentColor"/></svg>',
+  // AIO pump head: round block, spinning impeller ring, two tubes leaving the top.
+  pump: '<svg class="ic fan-ic" viewBox="0 0 24 24"><circle cx="9.5" cy="12" r="7.5"/><rect x="16.2" y="6.6" width="3" height="3.4" rx=".6"/><rect x="16.2" y="14" width="3" height="3.4" rx=".6"/><path d="M19.2 8.3H23M19.2 15.7H23" stroke-width="2.4"/><g class="blades" style="transform-origin:9.5px 12px"><circle cx="9.5" cy="12" r="4.4" stroke-dasharray="2.3 1.5"/></g><circle cx="9.5" cy="12" r="1.7" fill="currentColor"/></svg>',
   gpu: '<svg class="ic fan-ic" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="1.5"/><g class="blades" style="transform-origin:9px 12px"><circle cx="9" cy="12" r="3.5"/><path d="M9 8.5v7M5.5 12h7"/></g><path d="M16 10h3M16 14h3"/></svg>',
   pencil: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
@@ -120,10 +126,18 @@ const ROLES = {
   None: { label: 'Not set', cls: '', icon: '' },
   Intake: { label: 'Intake', cls: 'intake', icon: '<svg viewBox="0 0 24 24"><path d="M4 12h13M12 6l6 6-6 6"/><path d="M21 4v16"/></svg>' },
   Exhaust: { label: 'Exhaust', cls: 'exhaust', icon: '<svg viewBox="0 0 24 24"><path d="M7 12h13M14 6l6 6-6 6"/><path d="M3 4v16"/></svg>' },
-  Cpu: { label: 'CPU cooler', cls: 'cpu', icon: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>' },
-  Pump: { label: 'Pump / AIO', cls: 'pump', icon: '<svg viewBox="0 0 24 24"><path d="M12 3s6 7 6 11a6 6 0 0 1-12 0c0-4 6-11 6-11z"/></svg>' },
+  Cpu: { label: 'CPU cooler', cls: 'cpu', icon: '<svg viewBox="0 0 24 24"><path d="M7 2.5h10l4.5 4.5v10L17 21.5H7L2.5 17V7z"/><circle cx="12" cy="12" r="5"/></svg>' },
+  Pump: { label: 'Pump / AIO', cls: 'pump', icon: '<svg viewBox="0 0 24 24"><circle cx="9.5" cy="12" r="7.5"/><path d="M17 8.3h6M17 15.7h6" stroke-width="2.4"/></svg>' },
   Other: { label: 'Other', cls: 'other', icon: '' },
 };
+// Card icon follows what's plugged in: the role if set, else the header's own name.
+function fanIcon(f) {
+  if (f.isGpu) return ICON.gpu;
+  const role = fanMeta(f).role;
+  if (role === 'Cpu' || (role === 'None' && /cpu/i.test(f.defaultName))) return ICON.cooler;
+  if (role === 'Pump' || (role === 'None' && /pump/i.test(f.defaultName))) return ICON.pump;
+  return ICON.fan;
+}
 const fanMeta = (f) => ({ role: 'None', count: 1, note: null, ...(cfg.fanMeta?.[f.id] ?? {}) });
 
 function airflowStrip() {
@@ -194,7 +208,7 @@ function renderControls() {
       ? `<button class="icon-btn" data-act="fan-unhide" title="Show this header again">${ICON.show}</button>`
       : `<button class="icon-btn" data-act="fan-hide" title="Hide this header (e.g. it doesn't exist on your board)">${ICON.hide}</button>`;
     return `<div class="card fan ${a.enabled ? 'on' : ''} ${isHidden(f) ? 'dim' : ''}" data-fan="${esc(f.id)}">
-      <div class="card-head">${f.isGpu ? ICON.gpu : ICON.fan}<span class="nm" title="${esc(fanName(f))}">${esc(fanName(f))}</span>
+      <div class="card-head">${fanIcon(f)}<span class="nm" title="${esc(fanName(f))}">${esc(fanName(f))}</span>
         <button class="icon-btn" data-act="fan-edit" title="Name, role and notes">${ICON.pencil}</button>${hideBtn}
         <label class="sw" title="${a.enabled ? 'FanDeck controls this fan' : 'BIOS controls this fan'}"><input type="checkbox" data-act="enable" ${a.enabled ? 'checked' : ''}><span></span></label>
       </div>
