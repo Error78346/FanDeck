@@ -16,12 +16,14 @@ Repo: github.com/Error78346/FanDeck (public).
 - Logo: `assets/logo.svg`; `assets/make-logo.ps1` regenerates `assets/logo.ico`.
 
 ## Workflow after every change (user's standing request)
-1. `.\build.ps1 -Bump` (or `-Minor` for features) to build the installer into `dist\`
+1. `.\build.ps1 -Bump -Install` (or `-Minor -Install` for features): builds the installer into `dist\`,
+   then installs it silently and opens FanDeck. The user wants every build auto-installed; the
+   installer needs admin, so expect exactly one UAC prompt per install.
    (`dist\`, `publish\`, `bin\`, `obj\` are gitignored).
 2. Commit with a clear message, then `git push` to `origin main`.
 
 ## Rules
-- Do NOT launch FanDeck.exe (including `--probe`/`--engine`) or the installer unless the user asks:
+- Apart from the `-Install` step, do NOT launch FanDeck.exe elevated (`--probe`/`--engine`):
   anything elevated pops a UAC prompt on the user's screen. Ask the user to run it instead.
 - To check the UI, serve `ui/` with `python -m http.server` and open it in the browser pane:
   app.js falls back to demo data when there's no WebView2 host.

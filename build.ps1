@@ -2,7 +2,8 @@
 #   .\build.ps1            -> publish\ (self-contained app) + dist\FanDeck-Setup-<version>.exe
 #   .\build.ps1 -Bump      -> also bumps the patch version in FanDeck.csproj first
 #   .\build.ps1 -Minor     -> bumps the minor version instead (new features)
-param([switch]$Bump, [switch]$Minor)
+#   .\build.ps1 -Install   -> then installs it silently (one UAC prompt) and opens FanDeck
+param([switch]$Bump, [switch]$Minor, [switch]$Install)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
@@ -41,3 +42,15 @@ if ($LASTEXITCODE) { throw "Inno Setup failed" }
 
 $out = Join-Path $PSScriptRoot "dist\FanDeck-Setup-$version.exe"
 Write-Host "Installer: $out ($([math]::Round((Get-Item $out).Length / 1MB, 1)) MB)" -ForegroundColor Green
+
+if ($Install) {
+    Write-Host "Installing (approve the admin prompt)..." -ForegroundColor Cyan
+    $log = Join-Path $env:TEMP "FanDeck-install-$version.log"
+    $p = Start-Process $out -Verb RunAs -Wait -PassThru `
+        -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`""
+    if ($p.ExitCode) { throw "Installer exited with code $($p.ExitCode); log: $log" }
+    $svc = Get-Service FanDeck -ErrorAction SilentlyContinue
+    Write-Host "Installed $version. Service: $($svc.Status)" -ForegroundColor Green
+    # The UI runs unelevated; this just opens (or focuses) it.
+    Start-Process (Join-Path ${env:ProgramFiles} 'FanDeck\FanDeck.exe')
+}
