@@ -8,7 +8,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets\logo.ico</ApplicationIcon>
     <AssemblyName>FanDeck</AssemblyName>
-    <Version>0.2.2</Version>
+    <Version>0.2.3</Version>
     <Product>FanDeck</Product>
     <Description>Direct fan control for MSI boards without MSI Center</Description>
   </PropertyGroup>

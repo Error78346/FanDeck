@@ -49,6 +49,16 @@ public class Curve
     }
 }
 
+public enum FanRole { None, Intake, Exhaust, Cpu, Pump, Other }
+
+/// <summary>User's description of a header: what it's for and how many fans hang off it.</summary>
+public class FanMeta
+{
+    public FanRole Role { get; set; } = FanRole.None;
+    public int Count { get; set; } = 1;
+    public string? Note { get; set; }
+}
+
 /// <summary>Which curve drives a fan header in a profile. Disabled = BIOS owns it.</summary>
 public class Assignment
 {
@@ -86,6 +96,8 @@ public class AppConfig
     /// <summary>Fan names are global: the header doesn't change between profiles.</summary>
     public Dictionary<string, string> FanNames { get; set; } = new();
     public bool HideUnconnected { get; set; } = true;
+    /// <summary>What's plugged into each header (role, how many fans via splitters, a note). Global like names.</summary>
+    public Dictionary<string, FanMeta> FanMeta { get; set; } = new();
     /// <summary>Headers the user hid, e.g. chip channels the board doesn't actually wire up.</summary>
     public List<string> HiddenFans { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>

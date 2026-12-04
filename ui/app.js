@@ -115,6 +115,71 @@ function nameBlock(kind, id, name) {
     <button class="icon-btn" data-act="rename" data-target="${kind}:${id}" title="Rename">${ICON.pencil}</button>`;
 }
 
+// ---------------------------------------------------------------- fan roles & airflow
+const ROLES = {
+  None: { label: 'Not set', cls: '', icon: '' },
+  Intake: { label: 'Intake', cls: 'intake', icon: '<svg viewBox="0 0 24 24"><path d="M4 12h13M12 6l6 6-6 6"/><path d="M21 4v16"/></svg>' },
+  Exhaust: { label: 'Exhaust', cls: 'exhaust', icon: '<svg viewBox="0 0 24 24"><path d="M7 12h13M14 6l6 6-6 6"/><path d="M3 4v16"/></svg>' },
+  Cpu: { label: 'CPU cooler', cls: 'cpu', icon: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>' },
+  Pump: { label: 'Pump / AIO', cls: 'pump', icon: '<svg viewBox="0 0 24 24"><path d="M12 3s6 7 6 11a6 6 0 0 1-12 0c0-4 6-11 6-11z"/></svg>' },
+  Other: { label: 'Other', cls: 'other', icon: '' },
+};
+const fanMeta = (f) => ({ role: 'None', count: 1, note: null, ...(cfg.fanMeta?.[f.id] ?? {}) });
+
+function airflowStrip() {
+  const live = hw.fans.filter((f) => !(cfg.hiddenFans ?? []).includes(f.id));
+  let intake = 0, exhaust = 0;
+  for (const f of live) { const m = fanMeta(f); if (m.role === 'Intake') intake += m.count; if (m.role === 'Exhaust') exhaust += m.count; }
+  if (!intake && !exhaust)
+    return `<div class="airflow empty">${ICON.fan}<span>Tag your fans as <b>intake</b> or <b>exhaust</b> with the pencil button to see your case airflow here.</span></div>`;
+  const [label, hint] = intake > exhaust ? ['Positive pressure', 'more air in than out: less dust through gaps']
+    : intake < exhaust ? ['Negative pressure', 'more air out than in: dust gets pulled in through gaps']
+    : ['Balanced', 'same number of fans in and out'];
+  return `<div class="airflow">
+    <span class="role intake">${ROLES.Intake.icon}${intake} intake</span>
+    <span class="role exhaust">${ROLES.Exhaust.icon}${exhaust} exhaust</span>
+    <span class="af-label">${label}</span><span class="sub">${hint} (by fan count)</span></div>`;
+}
+
+function editFan(f) {
+  const m = fanMeta(f);
+  let role = m.role, count = m.count;
+  const modalEl = $('#modal');
+  modalEl.innerHTML = `<div class="modal-card fan-editor">
+    <h2>${esc(f.defaultName)}${f.isGpu ? '' : ' header'}</h2>
+    <label class="fl">Name</label><input type="text" id="feName" maxlength="40" value="${esc(fanName(f))}" placeholder="${esc(f.defaultName)}">
+    <label class="fl">What's plugged in</label>
+    <div class="seg roles">${Object.entries(ROLES).filter(([k]) => k !== 'None').map(([k, r]) =>
+      `<button data-role="${k}" class="${role === k ? 'on' : ''}">${r.icon}${r.label}</button>`).join('')}</div>
+    <label class="fl">Fans on this header <span class="sub">(more than one means a splitter or hub)</span></label>
+    <div class="stepper"><button data-step="-1">−</button><span id="feCount">${count}</span><button data-step="1">+</button></div>
+    <label class="fl">Note</label><input type="text" id="feNote" maxlength="80" value="${esc(m.note ?? '')}" placeholder="e.g. 2× front 140 mm on a splitter">
+    <div class="row"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Save</button></div>
+  </div>`;
+  modalEl.classList.remove('hidden');
+  const close = () => { modalEl.classList.add('hidden'); modalEl.innerHTML = ''; };
+  const save = () => {
+    const name = $('#feName').value.trim();
+    if (!name || name === f.defaultName) delete cfg.fanNames[f.id]; else cfg.fanNames[f.id] = name;
+    cfg.fanMeta ??= {};
+    const note = $('#feNote').value.trim() || null;
+    if (role === 'None' && count === 1 && !note) delete cfg.fanMeta[f.id];
+    else cfg.fanMeta[f.id] = { role, count, note };
+    close(); commit();
+  };
+  modalEl.onclick = (e) => {
+    if (e.target === modalEl) return close();
+    const rb = e.target.closest('[data-role]');
+    if (rb) { role = role === rb.dataset.role ? 'None' : rb.dataset.role; modalEl.querySelectorAll('[data-role]').forEach((b) => b.classList.toggle('on', b.dataset.role === role)); }
+    const st = e.target.closest('[data-step]');
+    if (st) { count = Math.max(1, Math.min(8, count + +st.dataset.step)); $('#feCount').textContent = count; }
+    if (e.target.closest('[data-ok]')) save();
+    if (e.target.closest('[data-cancel]')) close();
+  };
+  modalEl.onkeydown = (e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') close(); };
+  $('#feName').focus(); $('#feName').select();
+}
+
 function renderControls() {
   cfg.hiddenFans ??= [];
   const userHidden = (f) => cfg.hiddenFans.includes(f.id);
@@ -124,15 +189,18 @@ function renderControls() {
   const curves = profile().curves;
   const card = (f) => {
     const a = assign(f.id);
-    const renamed = cfg.fanNames[f.id];
+    const m = fanMeta(f), role = ROLES[m.role] ?? ROLES.None;
     const hideBtn = userHidden(f)
       ? `<button class="icon-btn" data-act="fan-unhide" title="Show this header again">${ICON.show}</button>`
       : `<button class="icon-btn" data-act="fan-hide" title="Hide this header (e.g. it doesn't exist on your board)">${ICON.hide}</button>`;
     return `<div class="card fan ${a.enabled ? 'on' : ''} ${isHidden(f) ? 'dim' : ''}" data-fan="${esc(f.id)}">
-      <div class="card-head">${f.isGpu ? ICON.gpu : ICON.fan}${nameBlock('fan', f.id, fanName(f))}${hideBtn}
+      <div class="card-head">${f.isGpu ? ICON.gpu : ICON.fan}<span class="nm" title="${esc(fanName(f))}">${esc(fanName(f))}</span>
+        <button class="icon-btn" data-act="fan-edit" title="Name, role and notes">${ICON.pencil}</button>${hideBtn}
         <label class="sw" title="${a.enabled ? 'FanDeck controls this fan' : 'BIOS controls this fan'}"><input type="checkbox" data-act="enable" ${a.enabled ? 'checked' : ''}><span></span></label>
       </div>
-      <div class="sub">${renamed ? esc(f.defaultName) + ' header' : f.isGpu ? 'Graphics card' : 'Motherboard header'}</div>
+      <div class="meta-line">${m.role !== 'None' ? `<span class="role ${role.cls}">${role.icon}${role.label}${m.count > 1 ? ` ×${m.count}` : ''}</span>` : ''}
+        <span class="sub">${f.isGpu ? 'Graphics card' : esc(f.defaultName) + ' header'}</span></div>
+      ${m.note ? `<div class="note" title="${esc(m.note)}">${esc(m.note)}</div>` : ''}
       <div class="big"><span class="v" data-l="rpm">—</span><span class="u">RPM</span></div>
       <div class="duty"><div class="bar" data-l="bar"><i></i></div><span class="pct" data-l="duty">—</span><span class="chip" data-l="owner">BIOS</span></div>
       <div class="field"><label>Curve</label>
@@ -144,6 +212,7 @@ function renderControls() {
   $('#view-controls').innerHTML = `
     <div class="sec"><h3>Controls</h3><span class="count">${fans.length} fan${fans.length === 1 ? '' : 's'} · switch one on to let the profile's curve drive it</span><span class="sp"></span>
       ${hidden ? `<button class="btn" data-act="toggle-all">${showAll ? 'Done' : `Show ${hidden} hidden`}</button>` : ''}</div>
+    ${airflowStrip()}
     ${showAll ? '<div class="sub" style="margin:-4px 0 12px">Dimmed headers are hidden: unused, or not wired up on your board (the fan chip has more channels than most boards have headers). Use the eye button to hide or show one.</div>' : ''}
     <div class="grid">${fans.map(card).join('')}</div>`;
 }
@@ -372,6 +441,7 @@ document.addEventListener('click', (e) => {
   switch (act) {
     case 'rename': renaming = btn.dataset.target; return render();
     case 'toggle-all': showAll = !showAll; return render();
+    case 'fan-edit': return editFan(hw.fans.find((f) => f.id === fanEl.dataset.fan));
     case 'fan-hide': {
       // A hidden header shouldn't be driven out of sight: hand it back to the BIOS everywhere.
       const id = fanEl.dataset.fan;
@@ -536,7 +606,7 @@ if (!host) {
     mk('Balanced', [[35, 30], [55, 45], [68, 65], [78, 85], [85, 100]], [[35, 35], [60, 45], [75, 70], [85, 100]]),
     mk('Performance', [[30, 45], [50, 60], [65, 85], [75, 100]], [[30, 50], [55, 65], [70, 90], [78, 100]]),
   ];
-  mock = { cfg: { version: 2, profiles, activeProfileId: profiles[1].id, fanNames: {}, hiddenFans: [], hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
+  mock = { cfg: { version: 2, profiles, activeProfileId: profiles[1].id, fanNames: {}, fanMeta: {}, hiddenFans: [], hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
   onHost({ type: 'init', config: mock.cfg,
     hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps },
     env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' } });

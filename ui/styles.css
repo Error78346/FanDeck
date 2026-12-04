@@ -201,3 +201,33 @@ body.is-offline #profilebar, body.is-offline #tabs { visibility: hidden; }
 .card.fan.dim { opacity: .55; }
 .card.fan.dim:hover { opacity: .85; }
 
+
+/* ---------- fan roles / airflow ---------- */
+.meta-line { display: flex; align-items: center; gap: 8px; min-height: 20px; margin-top: 2px; }
+.role { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+  padding: 2px 7px 2px 5px; border-radius: 3px; background: #3a3a3a; color: #ddd; white-space: nowrap; }
+.role svg { width: 13px; height: 13px; stroke-width: 2; }
+.role.intake { background: #0e3a4f; color: #9fe1ff; }
+.role.exhaust { background: #4f2a0e; color: #ffcf9f; }
+.role.cpu { background: #23382a; color: #a7f3c0; }
+.role.pump { background: #2b2350; color: #c9bcff; }
+.note { color: #c8c8c8; font-size: 12px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.airflow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; margin: -2px 0 14px;
+  background: var(--card); border: 1px solid #3a3a3a; border-radius: 6px; }
+.airflow .role { font-size: 12.5px; padding: 3px 9px 3px 6px; }
+.airflow .role svg { width: 15px; height: 15px; }
+.airflow .af-label { font-size: 14px; margin-left: 4px; }
+.airflow.empty { color: var(--muted); }
+.airflow.empty svg { width: 18px; height: 18px; color: var(--accent-hi); }
+.airflow.empty b { color: var(--text); }
+.fan-editor { width: 540px; max-width: 540px; }
+.fan-editor .fl { display: block; color: var(--muted); font-size: 12px; margin: 12px 0 5px; }
+.fan-editor input { margin-bottom: 0; }
+.fan-editor .row { margin-top: 18px; }
+.seg.roles { flex-wrap: wrap; }
+.seg.roles button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 32px; white-space: nowrap; padding: 0 8px; flex: 1 1 auto; }
+.seg.roles button svg { width: 14px; height: 14px; }
+.stepper { display: inline-flex; align-items: center; border: 1px solid #4a4a4a; border-radius: 4px; overflow: hidden; }
+.stepper button { width: 32px; height: 30px; background: #232323; font-size: 16px; }
+.stepper button:hover { background: #2d2d2d; }
+.stepper span { width: 40px; text-align: center; font-size: 15px; }
