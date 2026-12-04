@@ -1,0 +1,545 @@
+'use strict';
+/* FanDeck UI. The C# host owns the hardware; this page owns editing the config.
+   Host → page: init / config / live / startup / error.  Page → host: ready / setConfig / startup / openFolder / restoreBios. */
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Math.random().toString(16).slice(2, 10);
+const fmt = (v, d = 0) => (v == null || Number.isNaN(v) ? '—' : Number(v).toFixed(d));
+
+const ICON = {
+  fan: '<svg class="ic fan-ic" viewBox="0 0 24 24"><g class="blades"><path d="M12 12c0-4 1-8 4-8s3 4-4 8z"/><path d="M12 12c3.5 2 6 5.4 4.5 8s-5 .2-4.5-8z"/><path d="M12 12c-3.5 2-7.6 2.6-8.5 0s3.5-4 8.5 0z"/></g><circle cx="12" cy="12" r="1.4"/></svg>',
+  gpu: '<svg class="ic fan-ic" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="1.5"/><g class="blades" style="transform-origin:9px 12px"><circle cx="9" cy="12" r="3.5"/><path d="M9 8.5v7M5.5 12h7"/></g><path d="M16 10h3M16 14h3"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  graph: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 20h18M3 20V4"/><path d="M5 17l5-3 4-5 6-4"/></svg>',
+  flat: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 20h18M3 20V4"/><path d="M5 11h15"/></svg>',
+  mix: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 20h18M3 20V4"/><path d="M5 16l6-6 4 3 5-7"/><path d="M5 9l5 4 4-1 6 3" opacity=".55"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 3l10 18H2L12 3z"/><path d="M12 10v5M12 18v.5"/></svg>',
+  dup: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/></svg>',
+};
+
+let cfg = null, hw = null, env = null, live = null;
+let view = 'controls';
+let renaming = null;          // "fan:<id>" | "curve:<id>" while an inline rename is open
+let showAll = false;          // show unconnected headers this session
+let offline = null;           // set while the FanDeck service can't be reached
+
+// ---------------------------------------------------------------- bridge
+const host = window.chrome?.webview;
+const send = (m) => (host ? host.postMessage(m) : mockHost(m));
+let pushTimer = 0;
+function commit({ render: r = true } = {}) {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => send({ cmd: 'setConfig', config: cfg }), 120);
+  if (r) render();
+}
+function onHost(m) {
+  switch (m.type) {
+    case 'init': offline = null; cfg = m.config; hw = m.hw; env = m.env; render(); break;
+    case 'offline': offline = m; render(); break;
+    case 'config': cfg = m.config; render(); break;
+    case 'live': {
+      const switched = cfg && m.activeProfileId !== cfg.activeProfileId;
+      live = m; if (switched) { cfg.activeProfileId = m.activeProfileId; render(); } else updateLive();
+      break;
+    }
+    case 'startup': env.startup = m.on; if (view === 'settings') render(); break;
+    case 'error': toast(m.message, true); break;
+  }
+}
+host?.addEventListener('message', (e) => onHost(e.data));
+
+// ---------------------------------------------------------------- model helpers
+const profile = () => cfg.profiles.find((p) => p.id === cfg.activeProfileId) ?? cfg.profiles[0];
+const curveById = (id) => profile().curves.find((c) => c.id === id);
+const assign = (fanId) => (profile().controls[fanId] ??= { enabled: false, curveId: null });
+const fanName = (f) => cfg.fanNames[f.id] || f.defaultName;
+const tempById = (id) => hw.temps.find((t) => t.id === id);
+const liveTemp = (id) => { const v = live?.temps?.[id]; return v > 1 && v < 125 ? v : null; };
+const fanLive = (id) => live?.fans?.[id] ?? {};
+const connected = (f) => f.isGpu || fanLive(f.id).seen || assign(f.id).enabled;
+const usedBy = (curveId) => hw.fans.filter((f) => { const a = profile().controls[f.id]; return a?.enabled && a.curveId === curveId; }).map(fanName);
+
+function defaultCurve(name) {
+  return { id: uid(), name, type: 'Graph', sourceId: hw.cpuTempId, points: [{ temp: 35, percent: 30 }, { temp: 55, percent: 45 }, { temp: 70, percent: 70 }, { temp: 82, percent: 100 }], flatPercent: 50, function: 'Max', inputs: [] };
+}
+function uniqueName(base, taken) {
+  if (!taken.includes(base)) return base;
+  for (let i = 2; ; i++) if (!taken.includes(`${base} ${i}`)) return `${base} ${i}`;
+}
+
+// ---------------------------------------------------------------- render
+function renderOffline() {
+  document.body.classList.add('is-offline');
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'view-offline'));
+  $('#banners').innerHTML = ''; $('#status').innerHTML = '<span>Waiting for the FanDeck service…</span>';
+  $('#view-offline').innerHTML = `<div class="offline-card card">
+    <h2>${offline.installed ? 'The FanDeck service isn\'t running' : 'The FanDeck service isn\'t installed'}</h2>
+    <p>${offline.installed
+      ? 'Fan control runs in a background service that starts with Windows. It looks stopped right now, so your fans are on the BIOS curve.'
+      : 'Fan control runs in a background service that the FanDeck installer sets up. Reinstall FanDeck to add it.'}</p>
+    ${offline.installed ? '<button class="btn primary" data-act="start-service">Start service</button><span class="sub" style="margin-left:10px">asks for admin once</span>' : ''}
+  </div>`;
+}
+
+function render() {
+  if (offline) return renderOffline();
+  document.body.classList.remove('is-offline');
+  if (!cfg) return;
+  $('#profileName').textContent = profile().name;
+  $('#profilebar [data-act="profile-del"]').disabled = cfg.profiles.length < 2;
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'view-' + view));
+  renderBanners();
+  ({ controls: renderControls, curves: renderCurves, sensors: renderSensors, settings: renderSettings })[view]();
+  updateLive();
+  const r = $('.rename'); if (r) { r.focus(); r.select(); }
+}
+
+function renderBanners() {
+  const b = [];
+  if (!env.pawnIo) b.push(['err', 'PawnIO driver not installed, so FanDeck can\'t reach the motherboard fan chip. Install it with <b>winget install namazso.PawnIO</b> and restart FanDeck.']);
+  else if (!hw.superIo) b.push(['err', 'No motherboard fan controller detected. If MSI Center is running, it may have been holding the chip: close it and restart FanDeck.']);
+  if (env.conflicts?.length) b.push(['', `MSI software is running (${env.conflicts.map(esc).join(', ')}). It can fight FanDeck for the fans: uninstall MSI Center for reliable control.`]);
+  $('#banners').innerHTML = b.map(([k, t]) => `<div class="banner ${k}">${ICON.warn}<span>${t}</span></div>`).join('');
+}
+
+function nameBlock(kind, id, name) {
+  if (renaming === `${kind}:${id}`) return `<input class="rename" data-rename="${kind}:${id}" value="${esc(name)}" maxlength="40">`;
+  return `<span class="nm" title="${esc(name)}">${esc(name)}</span>
+    <button class="icon-btn" data-act="rename" data-target="${kind}:${id}" title="Rename">${ICON.pencil}</button>`;
+}
+
+function renderControls() {
+  const fans = hw.fans.filter((f) => showAll || !cfg.hideUnconnected || connected(f));
+  const hidden = hw.fans.length - fans.length;
+  const curves = profile().curves;
+  const card = (f) => {
+    const a = assign(f.id);
+    const renamed = cfg.fanNames[f.id];
+    return `<div class="card fan ${a.enabled ? 'on' : ''}" data-fan="${esc(f.id)}">
+      <div class="card-head">${f.isGpu ? ICON.gpu : ICON.fan}${nameBlock('fan', f.id, fanName(f))}
+        <label class="sw" title="${a.enabled ? 'FanDeck controls this fan' : 'BIOS controls this fan'}"><input type="checkbox" data-act="enable" ${a.enabled ? 'checked' : ''}><span></span></label>
+      </div>
+      <div class="sub">${renamed ? esc(f.defaultName) + ' header' : f.isGpu ? 'Graphics card' : 'Motherboard header'}</div>
+      <div class="big"><span class="v" data-l="rpm">—</span><span class="u">RPM</span></div>
+      <div class="duty"><div class="bar" data-l="bar"><i></i></div><span class="pct" data-l="duty">—</span><span class="chip" data-l="owner">BIOS</span></div>
+      <div class="field"><label>Curve</label>
+        <select data-act="curve">${a.curveId ? '' : '<option value="">Choose a curve…</option>'}
+          ${curves.map((c) => `<option value="${c.id}" ${c.id === a.curveId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+        </select></div>
+    </div>`;
+  };
+  $('#view-controls').innerHTML = `
+    <div class="sec"><h3>Controls</h3><span class="count">${fans.length} fan${fans.length === 1 ? '' : 's'} · switch one on to let the profile's curve drive it</span><span class="sp"></span>
+      ${hidden || showAll ? `<button class="btn" data-act="toggle-all">${showAll ? 'Hide unconnected' : `Show ${hidden} unconnected`}</button>` : ''}</div>
+    <div class="grid">${fans.map(card).join('')}</div>`;
+}
+
+function renderCurves() {
+  const p = profile();
+  const card = (c) => {
+    const used = usedBy(c.id);
+    let body = '';
+    if (c.type === 'Graph') {
+      body = `<div class="field"><label>Sensor</label><select data-act="source">${sourceOptions(c.sourceId)}</select></div>
+        <svg class="graph" data-graph="${c.id}" viewBox="0 0 ${G.w} ${G.h}">${graphSvg(c)}</svg>
+        <div class="sub">Drag points · double-click to add · right-click to remove</div>`;
+    } else if (c.type === 'Flat') {
+      body = `<div class="field"><label>Speed</label><input type="range" min="0" max="100" value="${c.flatPercent}" data-act="flat"><span class="pct" style="width:40px;text-align:right">${fmt(c.flatPercent)}%</span></div>`;
+    } else {
+      const others = p.curves.filter((o) => o.id !== c.id);
+      body = `<div class="field"><label>Use</label><div class="seg" style="flex:1">${['Max', 'Average', 'Min'].map((f) => `<button data-act="mixfn" data-v="${f}" class="${c.function === f ? 'on' : ''}">${f}</button>`).join('')}</div></div>
+        <div class="mix-list">${others.length ? others.map((o) => `<label class="chk"><input type="checkbox" data-act="mixin" data-v="${o.id}" ${c.inputs.includes(o.id) ? 'checked' : ''}>${esc(o.name)}</label>`).join('') : '<span class="sub">Make another curve to mix.</span>'}</div>`;
+    }
+    return `<div class="card curve ${used.length ? 'on' : ''}" data-curve="${c.id}">
+      <div class="card-head">${ICON[c.type.toLowerCase()]}${nameBlock('curve', c.id, c.name)}
+        <span class="curve-out" data-l="out">—<small>%</small></span>
+        <button class="icon-btn" data-act="curve-dup" title="Duplicate">${ICON.dup}</button>
+        <button class="icon-btn danger" data-act="curve-del" title="Delete">${ICON.trash}</button></div>
+      <div class="curve-body">
+        <div class="seg">${['Graph', 'Flat', 'Mix'].map((t) => `<button data-act="ctype" data-v="${t}" class="${c.type === t ? 'on' : ''}">${t}</button>`).join('')}</div>
+        ${body}
+      </div>
+      <div class="used">${used.length ? 'Drives: ' + used.map(esc).join(', ') : 'Not used by any fan'}</div>
+    </div>`;
+  };
+  $('#view-curves').innerHTML = `
+    <div class="sec"><h3>Curves</h3><span class="count">in profile “${esc(p.name)}”</span></div>
+    <div class="grid wide">${p.curves.map(card).join('')}
+      <button class="add-tile" data-act="curve-new">${ICON.plus}<span>New curve</span></button></div>`;
+}
+
+function sourceOptions(sel) {
+  const groups = {};
+  for (const t of hw.temps) (groups[t.group] ??= []).push(t);
+  return (sel && !tempById(sel) ? `<option value="${esc(sel)}" selected>Missing sensor</option>` : '') +
+    Object.entries(groups).map(([g, ts]) => `<optgroup label="${esc(g)}">${ts.map((t) =>
+      `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>`).join('');
+}
+
+function renderSensors() {
+  const groups = {};
+  for (const t of hw.temps) (groups[t.group] ??= []).push(t);
+  $('#view-sensors').innerHTML = `<div class="sec"><h3>Temperatures</h3><span class="count">pick any of these as a curve's sensor</span></div>` +
+    Object.entries(groups).map(([g, ts]) => `<div class="sensor-group"><h4>${esc(g)}</h4>${ts.map((t) =>
+      `<div class="srow ${t.id === hw.cpuTempId ? 'cpu' : ''}" data-temp="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('');
+}
+
+function renderSettings() {
+  $('#view-settings').innerHTML = `
+    <div class="sec"><h3>Settings</h3></div>
+    <div class="grid wide">
+      <div class="card set-card"><h4>Safety</h4>
+        <div class="set-row"><span class="lbl">Full speed above<span class="sub">CPU temperature that forces every managed fan to 100%</span></span><input type="number" min="60" max="105" value="${cfg.panicTemp}" data-set="panicTemp"><span>°C</span></div>
+        <div class="set-row"><span class="lbl">Speed up rate<span class="sub">max % per second</span></span><input type="number" min="1" max="100" value="${cfg.rampUpPerSec}" data-set="rampUpPerSec"><span>%/s</span></div>
+        <div class="set-row"><span class="lbl">Slow down rate<span class="sub">lower = calmer, no pulsing</span></span><input type="number" min="1" max="100" value="${cfg.rampDownPerSec}" data-set="rampDownPerSec"><span>%/s</span></div>
+        <div class="set-row"><span class="lbl">Hand every fan back to the BIOS<span class="sub">switches off all controls in all profiles</span></span><button class="btn danger" data-act="restore-bios">All to BIOS</button></div>
+      </div>
+      <div class="card set-card"><h4>App</h4>
+        <div class="set-row"><span class="lbl">Fan control service<span class="sub">runs as SYSTEM from boot, before sign-in. No UAC prompts.</span></span><span class="ok">running</span></div>
+        <div class="set-row"><span class="lbl">Tray icon at sign-in<span class="sub">just the window/tray; fans are managed either way</span></span><label class="sw"><input type="checkbox" data-act="startup" ${env.startup ? 'checked' : ''}><span></span></label></div>
+        <div class="set-row"><span class="lbl">Hide unconnected headers<span class="sub">headers that have never reported RPM</span></span><label class="sw"><input type="checkbox" data-act="hide-unconn" ${cfg.hideUnconnected ? 'checked' : ''}><span></span></label></div>
+        <div class="set-row"><span class="lbl">Settings file<span class="sub">${esc(env.configPath)}</span></span><button class="btn" data-act="open-folder">Open folder</button></div>
+      </div>
+      <div class="card set-card"><h4>System</h4>
+        <div class="set-row"><span class="lbl">Motherboard</span><span>${esc(hw.board)}</span></div>
+        <div class="set-row"><span class="lbl">Fan controller</span><span class="${hw.superIo ? 'ok' : 'no'}">${esc(hw.superIo ?? 'not found')}</span></div>
+        <div class="set-row"><span class="lbl">PawnIO driver</span><span class="${env.pawnIo ? 'ok' : 'no'}">${env.pawnIo ? 'installed' : 'missing'}</span></div>
+        <div class="set-row"><span class="lbl">MSI Center</span><span class="${env.conflicts.length ? 'no' : 'ok'}">${env.conflicts.length ? 'running' : 'not running'}</span></div>
+        <div class="set-row"><span class="lbl">Version</span><span>${esc(env.version)}</span></div>
+      </div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------- live values
+function updateLive() {
+  if (!live || !cfg) return;
+  const cpu = live.cpu;
+  $('#status').innerHTML = `<span>${esc(hw.board)}</span><span>${esc(hw.superIo ?? 'no fan controller')}</span>
+    <span>CPU <b>${fmt(cpu, 1)} °C</b></span><span>Profile <b>${esc(profile().name)}</b></span><span class="sp"></span>
+    ${live.panic ? `<span class="panic">⚠ CPU above ${cfg.panicTemp} °C: all managed fans at 100%</span>` : ''}`;
+
+  document.querySelectorAll('[data-fan]').forEach((el) => {
+    const l = fanLive(el.dataset.fan);
+    const a = assign(el.dataset.fan);
+    const rpm = el.querySelector('[data-l=rpm]');
+    rpm.textContent = l.rpm == null ? '—' : fmt(l.rpm);
+    rpm.classList.toggle('bad', l.rpm === 0 && l.duty > 25 && (l.seen || a.enabled));
+    el.querySelector('[data-l=duty]').textContent = fmt(l.duty) + '%';
+    const bar = el.querySelector('[data-l=bar]');
+    bar.firstElementChild.style.width = Math.max(0, Math.min(100, l.duty ?? 0)) + '%';
+    bar.classList.toggle('bios', !l.managed);
+    const owner = el.querySelector('[data-l=owner]');
+    const missing = a.enabled && a.curveId && live.curves[a.curveId] == null && curveById(a.curveId)?.type !== 'Flat';
+    owner.textContent = missing ? 'No sensor' : l.managed ? 'FanDeck' : 'BIOS';
+    owner.className = 'chip ' + (missing ? 'warn' : l.managed ? 'live' : '');
+    const ic = el.querySelector('.fan-ic');
+    if (ic) {
+      const spin = l.rpm > 0 ? Math.max(0.15, Math.round(60 / l.rpm * 40 * 10) / 10) : 0;
+      ic.style.setProperty('--spin', spin + 's'); ic.style.setProperty('--play', spin ? 'running' : 'paused');
+    }
+  });
+
+  document.querySelectorAll('[data-curve]').forEach((el) => {
+    const v = live.curves[el.dataset.curve];
+    el.querySelector('[data-l=out]').innerHTML = `${fmt(v)}<small>%</small>`;
+    const svg = el.querySelector('[data-graph]');
+    if (svg && !dragging) drawLive(svg, curveById(el.dataset.curve));
+  });
+
+  document.querySelectorAll('[data-temp]').forEach((el) => {
+    const v = live.temps[el.dataset.temp];
+    el.querySelector('[data-l=t]').textContent = v ? fmt(v, 1) + ' °C' : '—';
+    el.querySelector('.bar > i').style.width = Math.max(0, Math.min(100, ((v ?? 0) - 20) / 80 * 100)) + '%';
+    el.classList.toggle('hot', v >= 80);
+  });
+}
+
+// ---------------------------------------------------------------- curve graph
+const G = { w: 340, h: 170, l: 30, r: 10, t: 10, b: 22, tMin: 20, tMax: 100 };
+const gx = (t) => G.l + (t - G.tMin) / (G.tMax - G.tMin) * (G.w - G.l - G.r);
+const gy = (p) => G.h - G.b - p / 100 * (G.h - G.t - G.b);
+function graphSvg(c) {
+  let s = '';
+  for (let t = 20; t <= 100; t += 10) s += `<line class="grid-l" x1="${gx(t)}" y1="${G.t}" x2="${gx(t)}" y2="${G.h - G.b}"/>` + (t % 20 === 0 ? `<text class="axis-t" x="${gx(t)}" y="${G.h - 7}" text-anchor="middle">${t}°</text>` : '');
+  for (let p = 0; p <= 100; p += 25) s += `<line class="grid-l" x1="${G.l}" y1="${gy(p)}" x2="${G.w - G.r}" y2="${gy(p)}"/>` + (p % 50 === 0 ? `<text class="axis-t" x="${G.l - 5}" y="${gy(p) + 3}" text-anchor="end">${p}%</text>` : '');
+  const pts = [...c.points].sort((a, b) => a.temp - b.temp);
+  if (pts.length) {
+    const line = [[G.l, gy(pts[0].percent)], ...pts.map((p) => [gx(p.temp), gy(p.percent)]), [G.w - G.r, gy(pts.at(-1).percent)]];
+    const d = line.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join('');
+    s += `<path class="area" d="${d}L${G.w - G.r},${G.h - G.b}L${G.l},${G.h - G.b}Z"/><path class="line" d="${d}"/>`;
+  }
+  s += '<g class="live"></g>';
+  s += c.points.map((p, i) => `<circle class="pt" data-i="${i}" cx="${gx(p.temp)}" cy="${gy(p.percent)}" r="5"/>`).join('');
+  s += '<g class="tipg"></g>';
+  return s;
+}
+function interp(c, t) {
+  const pts = [...c.points].sort((a, b) => a.temp - b.temp);
+  if (!pts.length) return 100;
+  if (t <= pts[0].temp) return pts[0].percent;
+  for (let i = 1; i < pts.length; i++) if (t <= pts[i].temp) {
+    const a = pts[i - 1], b = pts[i], span = b.temp - a.temp;
+    return span <= 0 ? b.percent : a.percent + (b.percent - a.percent) * (t - a.temp) / span;
+  }
+  return pts.at(-1).percent;
+}
+function drawLive(svg, c) {
+  const g = svg.querySelector('.live'); if (!g || !c) return;
+  const t = liveTemp(c.sourceId);
+  if (t == null) { g.innerHTML = ''; return; }
+  const x = gx(Math.max(G.tMin, Math.min(G.tMax, t))), y = gy(interp(c, t));
+  g.innerHTML = `<line class="live-l" x1="${x}" y1="${G.t}" x2="${x}" y2="${G.h - G.b}"/><circle class="live-p" cx="${x}" cy="${y}" r="3.5"/>
+    <text class="axis-t" x="${Math.min(x + 4, G.w - 40)}" y="${G.t + 9}" style="fill:var(--warn)">${fmt(t)}°</text>`;
+}
+function svgPoint(svg, e) {
+  const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY;
+  const q = p.matrixTransform(svg.getScreenCTM().inverse());
+  const t = Math.round(G.tMin + (q.x - G.l) / (G.w - G.l - G.r) * (G.tMax - G.tMin));
+  const pc = Math.round((G.h - G.b - q.y) / (G.h - G.t - G.b) * 100);
+  return { temp: Math.max(G.tMin, Math.min(G.tMax, t)), percent: Math.max(0, Math.min(100, pc)) };
+}
+let dragging = null;
+function redrawGraph(svg, c, tipIdx) {
+  svg.innerHTML = graphSvg(c);
+  drawLive(svg, c);
+  if (tipIdx != null) {
+    const p = c.points[tipIdx]; const x = gx(p.temp), y = gy(p.percent);
+    const tx = Math.min(Math.max(x - 34, G.l), G.w - G.r - 68), ty = y < 34 ? y + 12 : y - 26;
+    svg.querySelector('.tipg').innerHTML = `<rect class="tip-bg" x="${tx}" y="${ty}" width="68" height="17" rx="3"/><text class="tip" x="${tx + 34}" y="${ty + 12}" text-anchor="middle">${p.temp}° → ${p.percent}%</text>`;
+    svg.querySelector(`.pt[data-i="${tipIdx}"]`)?.classList.add('drag');
+  }
+}
+document.addEventListener('pointerdown', (e) => {
+  const pt = e.target.closest('.pt'); if (!pt || e.button !== 0) return;
+  const svg = pt.ownerSVGElement, c = curveById(svg.dataset.graph);
+  dragging = { svg, c, i: +pt.dataset.i };
+  svg.setPointerCapture(e.pointerId); e.preventDefault();
+  redrawGraph(svg, c, dragging.i);
+});
+document.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  Object.assign(dragging.c.points[dragging.i], svgPoint(dragging.svg, e));
+  redrawGraph(dragging.svg, dragging.c, dragging.i);
+  commit({ render: false });
+});
+document.addEventListener('pointerup', () => {
+  if (!dragging) return;
+  const { svg, c } = dragging; dragging = null;
+  redrawGraph(svg, c); commit({ render: false });
+});
+document.addEventListener('dblclick', (e) => {
+  const svg = e.target.closest('[data-graph]'); if (!svg || e.target.closest('.pt')) return;
+  const c = curveById(svg.dataset.graph);
+  c.points.push(svgPoint(svg, e)); c.points.sort((a, b) => a.temp - b.temp);
+  redrawGraph(svg, c); commit({ render: false });
+});
+document.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  const pt = e.target.closest('.pt'); if (!pt) return;
+  const svg = pt.ownerSVGElement, c = curveById(svg.dataset.graph);
+  if (c.points.length <= 2) return toast('A curve needs at least two points.');
+  c.points.splice(+pt.dataset.i, 1);
+  redrawGraph(svg, c); commit({ render: false });
+});
+
+// ---------------------------------------------------------------- events
+document.addEventListener('click', (e) => {
+  const tab = e.target.closest('#tabs button');
+  if (tab) { view = tab.dataset.view; renaming = null; closeMenu(); return render(); }
+  if (e.target.closest('#profileBtn')) return toggleMenu();
+  const pm = e.target.closest('#profileMenu button');
+  if (pm) { cfg.activeProfileId = pm.dataset.id; closeMenu(); return commit(); }
+  if (!e.target.closest('#profileMenu')) closeMenu();
+
+  const btn = e.target.closest('[data-act]'); if (!btn || btn.tagName === 'INPUT' || btn.tagName === 'SELECT') return;
+  const act = btn.dataset.act;
+  const fanEl = btn.closest('[data-fan]'), curveEl = btn.closest('[data-curve]');
+  const c = curveEl && curveById(curveEl.dataset.curve);
+  switch (act) {
+    case 'rename': renaming = btn.dataset.target; return render();
+    case 'toggle-all': showAll = !showAll; return render();
+    case 'profile-rename': return ask('Rename profile', profile().name, (v) => { profile().name = v; commit(); });
+    case 'profile-new': return ask('New profile', uniqueName('New profile', cfg.profiles.map((p) => p.name)), (v) => {
+      const p = { id: uid(), name: v, curves: [defaultCurve('CPU')], controls: {} };
+      cfg.profiles.push(p); cfg.activeProfileId = p.id; commit();
+      toast(`Created “${v}”. Switch fans on under Controls to use it.`);
+    });
+    case 'profile-dup': return ask('Duplicate profile', uniqueName(profile().name + ' copy', cfg.profiles.map((p) => p.name)), (v) => {
+      const p = structuredClone(profile()); p.id = uid(); p.name = v;
+      cfg.profiles.push(p); cfg.activeProfileId = p.id; commit();
+    });
+    case 'profile-del': return confirmBox('Delete profile', `Delete “${profile().name}” and its curves? This can't be undone.`, 'Delete', () => {
+      cfg.profiles = cfg.profiles.filter((p) => p.id !== cfg.activeProfileId);
+      cfg.activeProfileId = cfg.profiles[0].id; commit();
+    });
+    case 'ctype': c.type = btn.dataset.v; return commit();
+    case 'mixfn': c.function = btn.dataset.v; return commit();
+    case 'curve-new': {
+      const n = defaultCurve(uniqueName('Curve', profile().curves.map((x) => x.name)));
+      profile().curves.push(n); renaming = 'curve:' + n.id; return commit();
+    }
+    case 'curve-dup': {
+      const n = structuredClone(c); n.id = uid(); n.name = uniqueName(c.name + ' copy', profile().curves.map((x) => x.name));
+      profile().curves.splice(profile().curves.indexOf(c) + 1, 0, n); return commit();
+    }
+    case 'curve-del': {
+      const used = usedBy(c.id);
+      return confirmBox('Delete curve', `Delete “${c.name}”?` + (used.length ? `\n\nThese fans go back to BIOS control: ${used.join(', ')}.` : ''), 'Delete', () => {
+        const p = profile();
+        p.curves = p.curves.filter((x) => x.id !== c.id);
+        for (const x of p.curves) x.inputs = x.inputs.filter((i) => i !== c.id);
+        for (const a of Object.values(p.controls)) if (a.curveId === c.id) { a.curveId = null; a.enabled = false; }
+        commit();
+      });
+    }
+    case 'restore-bios': return confirmBox('Hand fans to the BIOS', 'Switch off FanDeck control for every fan in every profile?', 'All to BIOS', () => send({ cmd: 'restoreBios' }));
+    case 'open-folder': return send({ cmd: 'openFolder' });
+    case 'start-service': return send({ cmd: 'startService' });
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target, act = el.dataset.act;
+  const fanEl = el.closest('[data-fan]'), curveEl = el.closest('[data-curve]');
+  const c = curveEl && curveById(curveEl.dataset.curve);
+  if (el.dataset.set) { const v = parseFloat(el.value); if (!Number.isNaN(v)) { cfg[el.dataset.set] = v; commit({ render: false }); } return; }
+  switch (act) {
+    case 'enable': {
+      const a = assign(fanEl.dataset.fan);
+      if (el.checked && !a.curveId) {
+        if (!profile().curves.length) { el.checked = false; return toast('Make a curve first (Curves tab).', true); }
+        a.curveId = profile().curves[0].id;
+      }
+      a.enabled = el.checked; return commit();
+    }
+    case 'curve': { const a = assign(fanEl.dataset.fan); a.curveId = el.value || null; if (a.curveId) a.enabled = true; return commit(); }
+    case 'source': c.sourceId = el.value; return commit();
+    case 'mixin': c.inputs = el.checked ? [...c.inputs, el.dataset.v] : c.inputs.filter((i) => i !== el.dataset.v); return commit({ render: false });
+    case 'flat': return commit({ render: false });
+    case 'startup': return send({ cmd: 'startup', on: el.checked });
+    case 'hide-unconn': cfg.hideUnconnected = el.checked; return commit();
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.dataset.act !== 'flat') return;
+  const c = curveById(e.target.closest('[data-curve]').dataset.curve);
+  c.flatPercent = +e.target.value; e.target.nextElementSibling.textContent = c.flatPercent + '%';
+  commit({ render: false });
+});
+
+// inline rename: Enter/blur saves, Esc cancels
+function finishRename(input, save) {
+  if (renaming == null) return;
+  const [kind, id] = input.dataset.rename.split(/:(.*)/s);
+  renaming = null;
+  const v = input.value.trim();
+  if (save) {
+    if (kind === 'fan') { const f = hw.fans.find((x) => x.id === id); if (!v || v === f.defaultName) delete cfg.fanNames[id]; else cfg.fanNames[id] = v; }
+    else if (v) curveById(id).name = v;
+  }
+  commit();
+}
+document.addEventListener('keydown', (e) => {
+  const r = e.target.closest?.('.rename');
+  if (r && e.key === 'Enter') finishRename(r, true);
+  if (r && e.key === 'Escape') finishRename(r, false);
+  if (e.key === 'Escape') closeMenu();
+});
+document.addEventListener('focusout', (e) => { if (e.target.classList?.contains('rename')) finishRename(e.target, true); });
+
+// ---------------------------------------------------------------- profile menu, modals, toasts
+function toggleMenu() {
+  const m = $('#profileMenu');
+  if (!m.classList.contains('hidden')) return closeMenu();
+  m.innerHTML = cfg.profiles.map((p) => {
+    const n = Object.values(p.controls).filter((a) => a.enabled).length;
+    return `<button data-id="${p.id}" class="${p.id === cfg.activeProfileId ? 'on' : ''}">${esc(p.name)}<span class="pm-meta">${n} fan${n === 1 ? '' : 's'}</span></button>`;
+  }).join('');
+  const r = $('#profileBtn').getBoundingClientRect();
+  m.style.left = r.left + 'px'; m.style.right = 'auto';
+  m.classList.remove('hidden');
+}
+function closeMenu() { $('#profileMenu').classList.add('hidden'); }
+
+function modal(html, onOk) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="modal-card">${html}</div>`; m.classList.remove('hidden');
+  const input = m.querySelector('input');
+  const close = () => { m.classList.add('hidden'); m.innerHTML = ''; };
+  const ok = () => { const v = input ? input.value.trim() : true; if (input && !v) return input.focus(); close(); onOk(v); };
+  m.querySelector('[data-ok]').onclick = ok;
+  m.querySelector('[data-cancel]').onclick = close;
+  m.onkeydown = (e) => { if (e.key === 'Enter') ok(); if (e.key === 'Escape') close(); };
+  m.onclick = (e) => { if (e.target === m) close(); };
+  (input ?? m.querySelector('[data-ok]')).focus(); input?.select();
+}
+const ask = (title, value, onOk) => modal(`<h2>${esc(title)}</h2><input type="text" maxlength="40" value="${esc(value)}">
+  <div class="row"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Save</button></div>`, onOk);
+const confirmBox = (title, text, okLabel, onOk) => modal(`<h2>${esc(title)}</h2><p>${esc(text)}</p>
+  <div class="row"><button class="btn" data-cancel>Cancel</button><button class="btn danger" data-ok>${esc(okLabel)}</button></div>`, onOk);
+function toast(text, err) {
+  const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = text;
+  $('#toasts').append(t); setTimeout(() => t.remove(), 3500);
+}
+
+// ---------------------------------------------------------------- demo mode (opened outside FanDeck)
+let mock = null;
+function mockHost(m) {
+  if (m.cmd === 'setConfig') mock.cfg = m.config;
+  if (m.cmd === 'startup') setTimeout(() => onHost({ type: 'startup', on: m.on }));
+  if (m.cmd === 'restoreBios') { mock.cfg.profiles.forEach((p) => Object.values(p.controls).forEach((a) => (a.enabled = false))); onHost({ type: 'config', config: mock.cfg }); }
+}
+if (!host) {
+  const sio = '/lpc/nct6687d/0';
+  const names = ['CPU Fan', 'Pump Fan', 'System Fan #1', 'System Fan #2', 'System Fan #3', 'System Fan #4', 'System Fan #5', 'System Fan #6'];
+  const rpm0 = [1950, 0, 1480, 1470, 1460, 0, 0, 0];
+  const fans = names.map((n, i) => ({ id: `${sio}/control/${i}`, defaultName: n, isGpu: false, hasRpm: true }));
+  fans.push({ id: '/gpu-amd/0/control/0', defaultName: 'Radeon RX 580 Series', isGpu: true, hasRpm: true });
+  const temps = [
+    ['/amdcpu/0/temperature/2', 'Core (Tctl/Tdie)', 'AMD Ryzen 5 5500'],
+    [`${sio}/temperature/0`, 'CPU', 'Nuvoton NCT6687D'], [`${sio}/temperature/1`, 'System', 'Nuvoton NCT6687D'],
+    [`${sio}/temperature/2`, 'VRM MOS', 'Nuvoton NCT6687D'], [`${sio}/temperature/3`, 'PCH', 'Nuvoton NCT6687D'],
+    ['/gpu-amd/0/temperature/0', 'GPU Core', 'Radeon RX 580 Series'],
+  ].map(([id, name, group]) => ({ id, name, group, label: `${group} › ${name}` }));
+  const cpuId = temps[0].id;
+  const mk = (name, a, b) => {
+    const cc = { id: uid(), name: 'CPU', type: 'Graph', sourceId: cpuId, points: a.map(([t, p]) => ({ temp: t, percent: p })), flatPercent: 50, function: 'Max', inputs: [] };
+    const cs = { id: uid(), name: 'Case', type: 'Graph', sourceId: cpuId, points: b.map(([t, p]) => ({ temp: t, percent: p })), flatPercent: 50, function: 'Max', inputs: [] };
+    const controls = {};
+    fans.filter((f) => !f.isGpu).forEach((f, i) => (controls[f.id] = { enabled: rpm0[i] > 0, curveId: f.defaultName.includes('CPU') ? cc.id : cs.id }));
+    return { id: uid(), name, curves: [cc, cs], controls };
+  };
+  const profiles = [
+    mk('Silent', [[40, 25], [60, 35], [72, 55], [82, 80], [88, 100]], [[40, 30], [65, 35], [78, 60], [88, 100]]),
+    mk('Balanced', [[35, 30], [55, 45], [68, 65], [78, 85], [85, 100]], [[35, 35], [60, 45], [75, 70], [85, 100]]),
+    mk('Performance', [[30, 45], [50, 60], [65, 85], [75, 100]], [[30, 50], [55, 65], [70, 90], [78, 100]]),
+  ];
+  mock = { cfg: { version: 2, profiles, activeProfileId: profiles[1].id, fanNames: {}, hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
+  onHost({ type: 'init', config: mock.cfg,
+    hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps },
+    env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' } });
+  const tick = () => {
+    mock.t++;
+    const cpu = 52 + 8 * Math.sin(mock.t / 6);
+    const tv = { [temps[0].id]: cpu, [temps[1].id]: cpu - 2, [temps[2].id]: 31, [temps[3].id]: 38, [temps[4].id]: 33, [temps[5].id]: 41 };
+    const p = mock.cfg.profiles.find((x) => x.id === mock.cfg.activeProfileId);
+    const cv = {};
+    for (const c of p.curves) cv[c.id] = c.type === 'Flat' ? c.flatPercent : c.type === 'Graph' ? (tv[c.sourceId] ? interp(c, tv[c.sourceId]) : null) : null;
+    for (const c of p.curves) if (c.type === 'Mix') { const xs = c.inputs.map((i) => cv[i]).filter((x) => x != null); cv[c.id] = xs.length ? (c.function === 'Min' ? Math.min(...xs) : c.function === 'Average' ? xs.reduce((a, b) => a + b) / xs.length : Math.max(...xs)) : null; }
+    const lf = {};
+    fans.forEach((f, i) => {
+      const a = p.controls[f.id]; const managed = !!(a?.enabled && a.curveId);
+      const duty = managed ? (cv[a.curveId] ?? 100) : f.isGpu ? 45 : 60;
+      const has = f.isGpu || rpm0[i] > 0;
+      lf[f.id] = { rpm: has ? Math.round((f.isGpu ? 3200 : names[i].includes('CPU') ? 2600 : 1900) * duty / 100) : 0, duty, managed, seen: has };
+    });
+    onHost({ type: 'live', cpu, panic: false, activeProfileId: mock.cfg.activeProfileId, fans: lf, temps: tv, curves: cv });
+  };
+  tick(); setInterval(tick, 1000);
+} else {
+  send({ cmd: 'ready' });
+}

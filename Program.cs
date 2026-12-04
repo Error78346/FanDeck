@@ -1,3 +1,4 @@
+using System.ServiceProcess;
 using System.Text;
 using LibreHardwareMonitor.Hardware;
 
@@ -5,38 +6,41 @@ namespace FanDeck;
 
 static class Program
 {
-    static HardwareService? _hw;
-
     [STAThread]
     static int Main(string[] args)
     {
-        // --probe <file>: read-only hardware report, writes nothing to the fans.
+        // --service: the boot-time Windows service (SYSTEM). Installed by the setup.
+        if (args.Contains("--service")) { ServiceBase.Run(new FanService()); return 0; }
+
+        // --engine: run the service logic in the foreground (debugging; needs an elevated prompt).
+        if (args.Contains("--engine")) return RunEngine();
+
+        // --probe <file>: read-only hardware report (needs an elevated prompt).
         if (args.Length >= 2 && args[0] == "--probe") return Probe(args[1]);
 
-        using var single = new Mutex(true, "Global\\FanDeck", out bool first);
-        if (!first) return 0;
+        // Otherwise: the window/tray UI, as the signed-in user. One per session;
+        // a second launch asks the running copy to show its window.
+        using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\FanDeck.Show");
+        using var single = new Mutex(true, "Local\\FanDeck.UI", out bool first);
+        if (!first) { showSignal.Set(); return 0; }
 
         ApplicationConfiguration.Initialize();
-        // Whatever happens, give the fans back to the BIOS on the way out.
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => _hw?.RestoreAll();
-        AppDomain.CurrentDomain.UnhandledException += (_, _) => _hw?.RestoreAll();
-        Application.ThreadException += (_, e) =>
+        var form = new MainForm(args.Contains("--minimized"));
+        new Thread(() =>
         {
-            _hw?.RestoreAll();
-            MessageBox.Show(e.Exception.ToString(), "FanDeck crashed — fans returned to BIOS");
-            Application.Exit();
-        };
+            while (showSignal.WaitOne())
+                try { form.BeginInvoke(form.ShowMe); } catch { return; }
+        }) { IsBackground = true }.Start();
+        Application.Run(form);
+        return 0;
+    }
 
-        try { _hw = new HardwareService(); }
-        catch (Exception ex)
-        {
-            MessageBox.Show("Couldn't open the hardware monitor:\n\n" + ex.Message, "FanDeck");
-            return 1;
-        }
-
-        var cfg = AppConfig.Load();
-        Application.Run(new MainForm(_hw, cfg, args.Contains("--minimized")));
-        _hw.Dispose();
+    static int RunEngine()
+    {
+        using var engine = new Engine();
+        engine.Start();
+        Console.WriteLine("FanDeck engine running. Press Enter to stop (fans go back to BIOS).");
+        Console.ReadLine();
         return 0;
     }
 

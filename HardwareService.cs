@@ -3,19 +3,22 @@ using Microsoft.Win32;
 
 namespace FanDeck;
 
-public record TempSource(string Id, string Label, ISensor Sensor);
+public record TempSource(string Id, string Label, string Group, ISensor Sensor);
 
 public class FanChannel
 {
     public required ISensor Control { get; init; }
     public ISensor? Rpm { get; init; }
     public string Id => Control.Identifier.ToString();
-    public string DefaultName => Control.Name;
+    public string DefaultName => IsGpu ? $"{Control.Hardware.Name}" : Control.Name;
+    public bool IsGpu => Control.Hardware.HardwareType is HardwareType.GpuAmd or HardwareType.GpuNvidia or HardwareType.GpuIntel;
     /// <summary>Last % we wrote; null means the BIOS owns this fan.</summary>
     public float? Applied { get; set; }
+    /// <summary>Has a fan ever reported RPM this session (i.e. something is plugged in).</summary>
+    public bool SeenSpinning { get; set; }
 }
 
-/// <summary>Owns the LibreHardwareMonitor session and applies fan settings.</summary>
+/// <summary>Owns the LibreHardwareMonitor session and applies the active profile.</summary>
 public sealed class HardwareService : IDisposable
 {
     Computer _pc;
@@ -24,6 +27,8 @@ public sealed class HardwareService : IDisposable
     public string BoardName { get; private set; } = "?";
     public string? SuperIoName { get; private set; }
     public bool Panic { get; private set; }
+    /// <summary>Latest output of every curve in the active profile, for the UI.</summary>
+    public Dictionary<string, float?> CurveValues { get; } = new();
 
     public HardwareService()
     {
@@ -60,6 +65,7 @@ public sealed class HardwareService : IDisposable
             hw.Update();
             foreach (var sub in hw.SubHardware) sub.Update();
         }
+        foreach (var f in Fans) if (f.Rpm?.Value > 0) f.SeenSpinning = true;
     }
 
     static IEnumerable<IHardware> All(IEnumerable<IHardware> hws)
@@ -83,10 +89,10 @@ public sealed class HardwareService : IDisposable
             {
                 // Fan inputs and PWM outputs share an index within a device.
                 var rpm = rpms.FirstOrDefault(r => r.Index == c.Index);
-                Fans.Add(new FanChannel { Control = c, Rpm = rpm });
+                Fans.Add(new FanChannel { Control = c, Rpm = rpm, SeenSpinning = rpm?.Value > 0 });
             }
             foreach (var t in hw.Sensors.Where(s => s.SensorType == SensorType.Temperature))
-                Temps.Add(new TempSource(t.Identifier.ToString(), $"{hw.Name} › {t.Name}", t));
+                Temps.Add(new TempSource(t.Identifier.ToString(), $"{hw.Name} › {t.Name}", hw.Name, t));
         }
     }
 
@@ -104,25 +110,54 @@ public sealed class HardwareService : IDisposable
         return v is > 1 and < 125 ? v : null;
     }
 
-    /// <summary>One control step: read sensors, compute targets, write PWM.</summary>
+    /// <summary>Curve output in %, or null if its sensor is unreadable. Mix recursion is cycle-guarded.</summary>
+    float? Evaluate(Profile p, string? curveId, HashSet<string> visiting)
+    {
+        var c = p.Curves.FirstOrDefault(x => x.Id == curveId);
+        if (c == null || !visiting.Add(c.Id)) return null;
+        try
+        {
+            switch (c.Type)
+            {
+                case CurveType.Flat: return Math.Clamp(c.FlatPercent, 0, 100);
+                case CurveType.Graph: return ReadTemp(c.SourceId) is float t ? c.Interpolate(t) : null;
+                default:
+                    var vals = c.Inputs.Select(i => Evaluate(p, i, visiting)).ToList();
+                    if (vals.Count == 0 || vals.Any(v => v == null)) return null;
+                    var xs = vals.Select(v => v!.Value);
+                    return c.Function switch
+                    {
+                        MixFunction.Min => xs.Min(),
+                        MixFunction.Average => xs.Average(),
+                        _ => xs.Max(),
+                    };
+            }
+        }
+        finally { visiting.Remove(c.Id); }
+    }
+
+    /// <summary>One control step: read sensors, evaluate curves, write PWM.</summary>
     public void Tick(AppConfig cfg, float dtSeconds)
     {
         Refresh();
+        var profile = cfg.Active;
         var cpu = CpuTemp?.Sensor.Value;
         Panic = cpu >= cfg.PanicTemp;
 
+        CurveValues.Clear();
+        foreach (var c in profile.Curves) CurveValues[c.Id] = Evaluate(profile, c.Id, new());
+
         foreach (var fan in Fans)
         {
-            var s = cfg.For(fan.Id);
-            if (s.Mode == FanMode.Bios)
+            var a = profile.For(fan.Id);
+            if (!a.Enabled || a.CurveId == null || profile.Curves.All(c => c.Id != a.CurveId))
             {
                 if (fan.Applied != null) { fan.Control.Control.SetDefault(); fan.Applied = null; }
                 continue;
             }
 
-            float target = s.Mode == FanMode.Fixed
-                ? s.FixedPercent
-                : ReadTemp(s.SourceId) is float t ? s.Evaluate(t) : 100; // lost sensor → full speed
+            // Lost sensor → full speed; panic → full speed.
+            float target = CurveValues.GetValueOrDefault(a.CurveId) ?? 100;
             if (Panic) target = 100;
             target = Math.Clamp(target, 0, 100);
 
@@ -161,9 +196,8 @@ public sealed class HardwareService : IDisposable
 
     public static bool PawnIoInstalled => ServiceExists("PawnIO");
 
-    public static IEnumerable<string> ConflictingServices() =>
-        new[] { "MSI_Center_Service", "MSI_Case_Service", "Dragon Center Service" }
-            .Where(IsRunning);
+    public static List<string> ConflictingServices() =>
+        new[] { "MSI_Center_Service", "MSI_Case_Service", "Dragon Center Service" }.Where(IsRunning).ToList();
 
     static bool IsRunning(string svc)
     {

@@ -1,7 +1,8 @@
 # Builds FanDeck and its installer.
 #   .\build.ps1            -> publish\ (self-contained app) + dist\FanDeck-Setup-<version>.exe
 #   .\build.ps1 -Bump      -> also bumps the patch version in FanDeck.csproj first
-param([switch]$Bump)
+#   .\build.ps1 -Minor     -> bumps the minor version instead (new features)
+param([switch]$Bump, [switch]$Minor)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
@@ -9,9 +10,9 @@ $proj = Join-Path $PSScriptRoot 'FanDeck.csproj'
 [xml]$xml = Get-Content $proj
 $version = $xml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
 
-if ($Bump) {
+if ($Bump -or $Minor) {
     $v = [version]$version
-    $new = "{0}.{1}.{2}" -f $v.Major, $v.Minor, ($v.Build + 1)
+    $new = if ($Minor) { "{0}.{1}.0" -f $v.Major, ($v.Minor + 1) } else { "{0}.{1}.{2}" -f $v.Major, $v.Minor, ($v.Build + 1) }
     (Get-Content $proj -Raw) -replace "<Version>$([regex]::Escape($version))</Version>", "<Version>$new</Version>" |
         Set-Content $proj -NoNewline
     $version = $new

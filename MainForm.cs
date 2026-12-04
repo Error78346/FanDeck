@@ -1,174 +1,80 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Win32;
 
 namespace FanDeck;
 
+/// <summary>Meshwerk palette, for the few native bits (tray menu, title bar, icon).</summary>
 static class Theme
 {
-    public static readonly Color Bg = Color.FromArgb(24, 25, 28);
-    public static readonly Color Panel = Color.FromArgb(34, 36, 40);
-    public static readonly Color Grid = Color.FromArgb(52, 55, 61);
-    public static readonly Color Text = Color.FromArgb(230, 231, 234);
-    public static readonly Color Dim = Color.FromArgb(140, 144, 152);
-    public static readonly Color Accent = Color.FromArgb(77, 166, 255);
-    public static readonly Color Warn = Color.FromArgb(255, 150, 70);
-    public static readonly Color Bad = Color.FromArgb(255, 90, 90);
+    public static readonly Color Bg = Color.FromArgb(0x1e, 0x1e, 0x1e);
+    public static readonly Color Panel = Color.FromArgb(0x26, 0x26, 0x26);
+    public static readonly Color Hover = Color.FromArgb(0x3a, 0x3a, 0x3a);
+    public static readonly Color Line = Color.FromArgb(0x44, 0x44, 0x44);
+    public static readonly Color Text = Color.FromArgb(0xf2, 0xf2, 0xf2);
+    public static readonly Color Accent = Color.FromArgb(0x16, 0xa3, 0x4a);
+    public static readonly Color AccentHi = Color.FromArgb(0x22, 0xc5, 0x5e);
 }
 
-/// <summary>One card per controllable fan header.</summary>
-class FanRow : Panel
-{
-    readonly FanChannel _fan;
-    readonly FanSetting _s;
-    readonly HardwareService _hw;
-    readonly Action _save;
-
-    readonly TextBox _name = new();
-    readonly Label _rpm = new(), _pct = new(), _fixedLbl = new();
-    readonly ComboBox _mode = new(), _source = new();
-    readonly TrackBar _slider = new();
-    readonly CurveEditor _curve = new();
-
-    public FanRow(FanChannel fan, FanSetting s, HardwareService hw, Action save)
-    {
-        _fan = fan; _s = s; _hw = hw; _save = save;
-        BackColor = Theme.Panel; Height = 150; Margin = new Padding(0, 0, 0, 8);
-        Padding = new Padding(10);
-
-        _name.Text = s.Nickname ?? fan.DefaultName;
-        _name.SetBounds(10, 10, 170, 24);
-        _name.BorderStyle = BorderStyle.None; _name.BackColor = Theme.Panel; _name.ForeColor = Theme.Text;
-        _name.Font = new Font("Segoe UI Semibold", 11f);
-        _name.Leave += (_, _) => { s.Nickname = _name.Text == fan.DefaultName ? null : _name.Text; save(); };
-
-        Style(_rpm, 10, 38, 170, new Font("Segoe UI", 18f), Theme.Text);
-        Style(_pct, 10, 74, 170, new Font("Segoe UI", 9f), Theme.Dim);
-
-        _mode.DropDownStyle = ComboBoxStyle.DropDownList;
-        _mode.Items.AddRange(new object[] { "BIOS (auto)", "Fixed speed", "Curve" });
-        _mode.SetBounds(10, 104, 160, 24);
-        _mode.SelectedIndex = (int)s.Mode;
-        _mode.SelectedIndexChanged += (_, _) => { s.Mode = (FanMode)_mode.SelectedIndex; Layout(); save(); };
-
-        _slider.Minimum = 0; _slider.Maximum = 100; _slider.TickFrequency = 10;
-        _slider.Value = (int)Math.Clamp(s.FixedPercent, 0, 100);
-        _slider.BackColor = Theme.Panel;
-        _slider.ValueChanged += (_, _) => { s.FixedPercent = _slider.Value; _fixedLbl.Text = $"{_slider.Value}%"; save(); };
-        Style(_fixedLbl, 0, 0, 60, new Font("Segoe UI", 14f), Theme.Accent);
-        _fixedLbl.Text = $"{_slider.Value}%";
-
-        _source.DropDownStyle = ComboBoxStyle.DropDownList;
-        foreach (var t in hw.Temps) _source.Items.Add(t.Label);
-        s.SourceId ??= hw.CpuTemp?.Id;
-        var idx = hw.Temps.FindIndex(t => t.Id == s.SourceId);
-        if (idx >= 0) _source.SelectedIndex = idx;
-        _source.SelectedIndexChanged += (_, _) => { s.SourceId = hw.Temps[_source.SelectedIndex].Id; save(); };
-
-        _curve.Points = s.Curve;
-        _curve.CurveChanged += save;
-
-        Controls.AddRange(new Control[] { _name, _rpm, _pct, _mode, _slider, _fixedLbl, _source, _curve });
-        Resize += (_, _) => Layout();
-        Layout();
-    }
-
-    static void Style(Label l, int x, int y, int w, Font f, Color c)
-    {
-        l.SetBounds(x, y, w, (int)(f.Height * 1.3)); l.Font = f; l.ForeColor = c; l.BackColor = Color.Transparent;
-    }
-
-    new void Layout()
-    {
-        int x = 195, w = Math.Max(200, Width - x - 12);
-        _slider.Visible = _fixedLbl.Visible = _s.Mode == FanMode.Fixed;
-        _source.Visible = _curve.Visible = _s.Mode == FanMode.Curve;
-        _slider.SetBounds(x, 50, w - 70, 45);
-        _fixedLbl.Location = new Point(x + w - 62, 52);
-        _source.SetBounds(x, 10, w, 24);
-        _curve.SetBounds(x, 38, w, 102);
-    }
-
-    public void RefreshLive()
-    {
-        var rpm = _fan.Rpm?.Value;
-        _rpm.Text = rpm is float r ? $"{r:0} RPM" : "— RPM";
-        _rpm.ForeColor = rpm is 0 && _fan.Control.Value > 25 ? Theme.Bad : Theme.Text;
-        var who = _fan.Applied == null ? "BIOS" : "FanDeck";
-        _pct.Text = $"{_fan.Control.Value ?? 0:0}% duty · {who}";
-        if (_curve.Visible)
-        {
-            _curve.LiveTemp = _hw.ReadTemp(_s.SourceId);
-            _curve.Invalidate();
-        }
-    }
-}
-
+/// <summary>
+/// The window + tray. Runs as the signed-in user (no admin); all fan control happens in
+/// the FanDeck service, reached over a named pipe. This form just relays JSON both ways.
+/// </summary>
 public class MainForm : Form
 {
-    readonly HardwareService _hw;
-    readonly AppConfig _cfg;
+    readonly WebView2 _web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Bg };
     readonly NotifyIcon _tray = new();
-    readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 };
-    readonly FlowLayoutPanel _list = new();
-    readonly Label _status = new(), _banner = new();
-    readonly List<FanRow> _rows = new();
+    readonly ContextMenuStrip _menu = new();
     readonly bool _startHidden;
-    DateTime _last = DateTime.UtcNow;
-    bool _exiting, _dirty;
-    int _saveCountdown;
+    bool _exiting, _webReady;
 
-    public MainForm(HardwareService hw, AppConfig cfg, bool startHidden)
+    NamedPipeClientStream? _pipe;
+    StreamWriter? _writer;
+    readonly object _sendLock = new();
+
+    // cached for the tray
+    List<(string id, string name)> _profiles = new();
+    string? _activeId, _activeName;
+    float? _cpu;
+
+    public MainForm(bool startHidden)
     {
-        _hw = hw; _cfg = cfg; _startHidden = startHidden;
-        Text = "FanDeck"; Width = 720; Height = 760; MinimumSize = new Size(560, 400);
-        BackColor = Theme.Bg; ForeColor = Theme.Text; Font = new Font("Segoe UI", 9f);
-        Icon = MakeIcon();
-
-        var header = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 0) };
-        var title = new Label { Text = "FanDeck", Font = new Font("Segoe UI Semibold", 16f), AutoSize = true, Location = new Point(14, 8) };
-        _status.SetBounds(16, 40, 600, 20); _status.ForeColor = Theme.Dim;
-        var startup = new CheckBox { Text = "Start with Windows", AutoSize = true, ForeColor = Theme.Dim, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-        startup.Location = new Point(Width - 190, 14);
-        startup.Checked = Startup.IsEnabled();
-        startup.CheckedChanged += (_, _) => { if (!Startup.Set(startup.Checked)) startup.Checked = !startup.Checked; };
-        header.Controls.AddRange(new Control[] { title, _status, startup });
-
-        _banner.Dock = DockStyle.Top; _banner.AutoSize = false; _banner.Height = 0;
-        _banner.BackColor = Color.FromArgb(70, 45, 20); _banner.ForeColor = Theme.Text;
-        _banner.Padding = new Padding(14, 6, 14, 6);
-
-        _list.Dock = DockStyle.Fill; _list.FlowDirection = FlowDirection.TopDown; _list.WrapContents = false;
-        _list.AutoScroll = true; _list.Padding = new Padding(14, 8, 14, 8);
-        _list.Resize += (_, _) => FitRows();
-
-        var foot = new Label
-        {
-            Dock = DockStyle.Bottom, Height = 26, ForeColor = Theme.Dim, Padding = new Padding(14, 4, 0, 0),
-            Text = "Curve: drag points · double-click to add · right-click to remove.   Closing hides to tray; Exit hands fans back to BIOS.",
-        };
-
-        Controls.Add(_list); Controls.Add(foot); Controls.Add(_banner); Controls.Add(header);
-
-        foreach (var fan in hw.Fans)
-        {
-            var row = new FanRow(fan, cfg.For(fan.Id), hw, MarkDirty);
-            _rows.Add(row); _list.Controls.Add(row);
-        }
-        if (hw.Fans.Count == 0) ShowNoFans();
-        CheckConflicts();
+        _startHidden = startHidden;
+        Text = "FanDeck"; Width = 1200; Height = 800; MinimumSize = new Size(900, 560);
+        BackColor = Theme.Bg; Icon = MakeIcon(); StartPosition = FormStartPosition.CenterScreen;
+        Controls.Add(_web);
 
         _tray.Icon = Icon; _tray.Text = "FanDeck"; _tray.Visible = true;
         _tray.DoubleClick += (_, _) => ShowMe();
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Open", null, (_, _) => ShowMe());
-        menu.Items.Add("All fans → BIOS", null, (_, _) => { foreach (var f in cfg.Fans) f.Mode = FanMode.Bios; Rebuild(); MarkDirty(); });
-        menu.Items.Add("All fans → 100%", null, (_, _) => { foreach (var f in cfg.Fans) { f.Mode = FanMode.Fixed; f.FixedPercent = 100; } Rebuild(); MarkDirty(); });
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => { _exiting = true; Close(); });
-        _tray.ContextMenuStrip = menu;
+        _menu.Renderer = new ToolStripProfessionalRenderer(new DarkColors()) { RoundedEdges = false };
+        _menu.ForeColor = Theme.Text; _menu.BackColor = Theme.Panel;
+        _menu.Opening += (_, _) => BuildMenu();
+        _tray.ContextMenuStrip = _menu;
+        BuildMenu();
 
-        _timer.Tick += (_, _) => Tick();
-        _timer.Start();
-        Tick();
+        _ = InitWebAsync();
+        _ = ConnectLoop();
+    }
+
+    // --- window chrome ---------------------------------------------------------
+
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        int on = 1, caption = 0x1b1b1b, text = 0xf2f2f2, border = 0x111111;
+        DwmSetWindowAttribute(Handle, 20, ref on, 4);      // immersive dark mode
+        DwmSetWindowAttribute(Handle, 35, ref caption, 4); // caption colour (Win11)
+        DwmSetWindowAttribute(Handle, 36, ref text, 4);
+        DwmSetWindowAttribute(Handle, 34, ref border, 4);
     }
 
     protected override void SetVisibleCore(bool value)
@@ -178,63 +84,183 @@ public class MainForm : Form
         base.SetVisibleCore(value);
     }
 
-    void ShowMe() { Show(); WindowState = FormWindowState.Normal; Activate(); }
-
-    void FitRows()
+    public void ShowMe()
     {
-        int w = _list.ClientSize.Width - _list.Padding.Horizontal - (_list.VerticalScroll.Visible ? 0 : 2);
-        foreach (var r in _rows) r.Width = w;
+        Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
     }
 
-    void Rebuild()
+    // --- web page --------------------------------------------------------------
+
+    async Task InitWebAsync()
     {
-        // Simplest way to reflect bulk mode changes in the UI.
-        _list.SuspendLayout(); _list.Controls.Clear(); _rows.Clear();
-        foreach (var fan in _hw.Fans)
+        try
         {
-            var row = new FanRow(fan, _cfg.For(fan.Id), _hw, MarkDirty);
-            _rows.Add(row); _list.Controls.Add(row);
+            var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FanDeck", "WebView2");
+            var env = await CoreWebView2Environment.CreateAsync(null, data);
+            await _web.EnsureCoreWebView2Async(env);
+            var s = _web.CoreWebView2.Settings;
+            s.AreDefaultContextMenusEnabled = false;
+            s.AreDevToolsEnabled = Debugger.IsAttached;
+            s.AreBrowserAcceleratorKeysEnabled = false;
+            s.IsStatusBarEnabled = false;
+            s.IsZoomControlEnabled = false;
+            _web.CoreWebView2.WebMessageReceived += (_, e) => OnPageMessage(e.WebMessageAsJson);
+            _web.CoreWebView2.NavigateToString(LoadUi());
         }
-        FitRows(); _list.ResumeLayout();
+        catch (Exception ex)
+        {
+            MessageBox.Show("FanDeck needs the Microsoft Edge WebView2 Runtime.\n\n" + ex.Message, "FanDeck");
+        }
     }
 
-    void MarkDirty() { _dirty = true; _saveCountdown = 2; }
-
-    void Tick()
+    static string Res(string name)
     {
-        var now = DateTime.UtcNow;
-        float dt = (float)Math.Clamp((now - _last).TotalSeconds, 0.1, 5);
-        _last = now;
-        try { _hw.Tick(_cfg, dt); }
-        catch (Exception ex) { _status.Text = "Error: " + ex.Message; _status.ForeColor = Theme.Bad; return; }
-
-        var cpu = _hw.CpuTemp?.Sensor.Value;
-        _status.ForeColor = _hw.Panic ? Theme.Bad : Theme.Dim;
-        _status.Text = $"{_hw.BoardName} · {_hw.SuperIoName ?? "no fan controller found"} · CPU {cpu:0.0} °C"
-                       + (_hw.Panic ? $"  ⚠ above {_cfg.PanicTemp:0} °C, all fans 100%" : "");
-        var tip = $"FanDeck · CPU {cpu:0} °C";
-        _tray.Text = tip.Length > 63 ? tip[..63] : tip;
-
-        if (Visible) foreach (var r in _rows) r.RefreshLive();
-        if (_dirty && --_saveCountdown <= 0) { _cfg.Save(); _dirty = false; }
+        using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("FanDeck.ui." + name)!;
+        return new StreamReader(s).ReadToEnd();
     }
 
-    void ShowNoFans()
+    static string LoadUi() => Res("index.html")
+        .Replace("<link rel=\"stylesheet\" href=\"styles.css\">", "<style>" + Res("styles.css") + "</style>")
+        .Replace("<script src=\"app.js\"></script>", "<script>" + Res("app.js") + "</script>");
+
+    void PostToPage(string json)
     {
-        string why = !HardwareService.PawnIoInstalled
-            ? "No fan controller found: the PawnIO driver isn't installed. Install it (winget install namazso.PawnIO), then restart FanDeck."
-            : "No controllable fan headers found on this board's Super I/O chip.";
-        SetBanner(why);
+        if (_webReady) _web.CoreWebView2.PostWebMessageAsJson(json);
     }
 
-    void CheckConflicts()
+    void OnPageMessage(string json)
     {
-        var running = HardwareService.ConflictingServices().ToList();
-        if (running.Count > 0 && _hw.Fans.Count > 0)
-            SetBanner($"MSI software is still running ({string.Join(", ", running)}). It may fight FanDeck for the fans; stop or uninstall MSI Center for reliable control.");
+        var m = JsonNode.Parse(json);
+        switch ((string?)m?["cmd"])
+        {
+            case "ready":
+                _webReady = true;
+                if (_writer != null) SendToService(json); else PostOffline();
+                break;
+            case "startup":
+                var on = (bool?)m!["on"] ?? false;
+                Startup.Set(on);
+                PostToPage(new JsonObject { ["type"] = "startup", ["on"] = Startup.IsEnabled() }.ToJsonString());
+                break;
+            case "openFolder":
+                Directory.CreateDirectory(Path.GetDirectoryName(AppConfig.FilePath)!);
+                Process.Start("explorer.exe", Path.GetDirectoryName(AppConfig.FilePath)!);
+                break;
+            case "startService":
+                StartServiceElevated();
+                break;
+            default:
+                SendToService(json);
+                break;
+        }
     }
 
-    void SetBanner(string text) { _banner.Text = text; _banner.Height = 44; }
+    void PostOffline() => PostToPage(new JsonObject
+    {
+        ["type"] = "offline",
+        ["installed"] = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\FanDeck") != null,
+    }.ToJsonString());
+
+    // --- service connection ----------------------------------------------------
+
+    async Task ConnectLoop()
+    {
+        while (!_exiting)
+        {
+            var pipe = new NamedPipeClientStream(".", Engine.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            try { await pipe.ConnectAsync(1500); }
+            catch { pipe.Dispose(); await Task.Delay(1500); continue; }
+
+            _pipe = pipe;
+            lock (_sendLock) _writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+            if (_webReady) SendToService("{\"cmd\":\"ready\"}");
+            try
+            {
+                using var r = new StreamReader(pipe, Encoding.UTF8);
+                string? line;
+                while ((line = await r.ReadLineAsync()) != null)
+                    OnServiceMessage(line);
+            }
+            catch { }
+            lock (_sendLock) _writer = null;
+            _pipe = null;
+            pipe.Dispose();
+            if (!_exiting) { PostOffline(); _tray.Text = "FanDeck · service not running"; }
+            await Task.Delay(1000);
+        }
+    }
+
+    void SendToService(string json)
+    {
+        lock (_sendLock)
+        {
+            try { _writer?.WriteLine(json); } catch { }
+        }
+    }
+
+    void OnServiceMessage(string line)
+    {
+        JsonNode? m;
+        try { m = JsonNode.Parse(line); } catch { return; }
+        var type = (string?)m?["type"];
+        if (type is "init" or "config") CacheProfiles(m!["config"]);
+        if (type == "init" && m!["env"] is JsonObject env) env["startup"] = Startup.IsEnabled();
+        if (type == "live")
+        {
+            _cpu = (float?)m!["cpu"];
+            _activeId = (string?)m["activeProfileId"];
+            _activeName = (string?)m["activeProfileName"];
+            var t = $"FanDeck · {_activeName} · CPU {_cpu:0} °C";
+            _tray.Text = t.Length > 63 ? t[..63] : t;
+            if (!Visible) return; // nobody is looking; skip the page update
+        }
+        PostToPage(type == "init" ? m!.ToJsonString() : line);
+    }
+
+    void CacheProfiles(JsonNode? cfg)
+    {
+        if (cfg?["profiles"] is not JsonArray arr) return;
+        _profiles = arr.Select(p => ((string?)p?["id"] ?? "", (string?)p?["name"] ?? "?")).ToList();
+        _activeId = (string?)cfg["activeProfileId"] ?? _activeId;
+    }
+
+    static void StartServiceElevated()
+    {
+        try
+        {
+            // One UAC prompt, only when the user asks for it.
+            Process.Start(new ProcessStartInfo("sc.exe", "start FanDeck")
+            { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden });
+        }
+        catch (Win32Exception) { /* user cancelled UAC */ }
+    }
+
+    // --- tray ------------------------------------------------------------------
+
+    void BuildMenu()
+    {
+        _menu.Items.Clear();
+        _menu.Items.Add(new ToolStripMenuItem("Open FanDeck", null, (_, _) => ShowMe()) { Font = new Font(_menu.Font, FontStyle.Bold) });
+        _menu.Items.Add(new ToolStripSeparator());
+        if (_profiles.Count == 0)
+            _menu.Items.Add(new ToolStripMenuItem("Service not connected") { Enabled = false });
+        foreach (var (id, name) in _profiles)
+        {
+            var pid = id;
+            _menu.Items.Add(new ToolStripMenuItem(name, null, (_, _) =>
+                SendToService(new JsonObject { ["cmd"] = "setProfile", ["id"] = pid }.ToJsonString()))
+            { Checked = id == _activeId });
+        }
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add("Close tray icon (fans stay managed)", null, (_, _) => { _exiting = true; Close(); });
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible && _writer != null) SendToService("{\"cmd\":\"ready\"}"); // refresh after being hidden
+    }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
@@ -243,56 +269,50 @@ public class MainForm : Form
             e.Cancel = true; Hide();
             return;
         }
-        _timer.Stop();
-        if (_dirty) _cfg.Save();
-        _hw.RestoreAll();
+        _exiting = true;
+        _pipe?.Dispose();
         _tray.Visible = false;
         base.OnFormClosing(e);
     }
 
     static Icon MakeIcon()
     {
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using var b = new SolidBrush(Theme.Accent);
-            for (int i = 0; i < 3; i++)
-            {
-                var st = g.Save();
-                g.TranslateTransform(16, 16); g.RotateTransform(i * 120);
-                g.FillEllipse(b, -4, -15, 10, 15);
-                g.Restore(st);
-            }
-            g.FillEllipse(Brushes.White, 12, 12, 8, 8);
-        }
-        return Icon.FromHandle(bmp.GetHicon());
+        using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("FanDeck.logo.ico")!;
+        return new Icon(s);
+    }
+
+    class DarkColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => Theme.Panel;
+        public override Color ImageMarginGradientBegin => Theme.Panel;
+        public override Color ImageMarginGradientMiddle => Theme.Panel;
+        public override Color ImageMarginGradientEnd => Theme.Panel;
+        public override Color MenuBorder => Theme.Line;
+        public override Color MenuItemBorder => Theme.Hover;
+        public override Color MenuItemSelected => Theme.Hover;
+        public override Color SeparatorDark => Theme.Line;
+        public override Color SeparatorLight => Theme.Panel;
+        public override Color CheckBackground => Theme.Accent;
+        public override Color CheckSelectedBackground => Theme.AccentHi;
+        public override Color CheckPressedBackground => Theme.Accent;
     }
 }
 
-/// <summary>Elevated autostart via Task Scheduler (a Run key would hit UAC every login).</summary>
+/// <summary>Tray icon at sign-in. The app runs unelevated, so a plain Run key works with no UAC.</summary>
 static class Startup
 {
-    const string Task = "FanDeck";
+    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    static (int code, string output) Schtasks(string args)
+    public static bool IsEnabled()
     {
-        var p = Process.Start(new ProcessStartInfo("schtasks.exe", args)
-        { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true })!;
-        var o = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        return (p.ExitCode, o);
+        using var k = Registry.CurrentUser.OpenSubKey(Key);
+        return k?.GetValue("FanDeck") != null;
     }
 
-    public static bool IsEnabled() => Schtasks($"/Query /TN {Task}").code == 0;
-
-    public static bool Set(bool on)
+    public static void Set(bool on)
     {
-        var exe = Environment.ProcessPath!;
-        var (code, o) = on
-            ? Schtasks($"/Create /TN {Task} /TR \"\\\"{exe}\\\" --minimized\" /SC ONLOGON /RL HIGHEST /F")
-            : Schtasks($"/Delete /TN {Task} /F");
-        if (code != 0) MessageBox.Show(o, "FanDeck", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        return code == 0;
+        using var k = Registry.CurrentUser.CreateSubKey(Key);
+        if (on) k.SetValue("FanDeck", $"\"{Environment.ProcessPath}\" --minimized");
+        else k.DeleteValue("FanDeck", false);
     }
 }
