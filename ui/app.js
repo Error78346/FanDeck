@@ -98,6 +98,7 @@ function render() {
   document.body.classList.remove('is-offline');
   if (!cfg) return;
   $('#profileName').textContent = profile().name;
+  $('#autoBtn').classList.toggle('on', !!cfg.auto?.enabled);
   $('#profilebar [data-act="profile-del"]').disabled = cfg.profiles.length < 2;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'view-' + view));
@@ -167,7 +168,8 @@ function airflowStrip() {
   return `<div class="airflow">
     <span class="role intake">${ROLES.Intake.icon}${s.intake} intake</span>
     <span class="role exhaust">${ROLES.Exhaust.icon}${s.exhaust} exhaust</span>
-    <span class="af-label" data-l="af-label">${v.label}</span><span class="sub" data-l="af-hint">${v.hint}</span></div>`;
+    <span class="af-label" data-l="af-label">${v.label}</span><span class="sub" data-l="af-hint">${v.hint}</span>
+    ${s.intake && s.exhaust ? `<span class="sp"></span><button class="btn" data-act="balance" title="Make the exhaust fans follow the intake fans at the right ratio, in every profile">Balance airflow</button>` : ''}</div>`;
 }
 
 // Intake/exhaust fan counts on the fans a set of curves drive in the active profile.
@@ -194,7 +196,7 @@ function ratioHint(c) {
     pick = r5(bal * 1.1);
     txt = `${inp.Exhaust} exhaust → ${out.Intake} intake: equal airflow at <b>${Math.round(bal * 100)}%</b>. A bit higher keeps slight positive pressure (less dust).`;
   } else {
-    return `<div class="ratio-hint sub">Tip: tick the curve your intake fans use, then assign this curve to your exhaust fans to get a suggested ratio.</div>`;
+    return `<div class="ratio-hint sub">Tip: tick the curve your intake fans use above, then pick your exhaust fans under <b>Drives</b> below to get a suggested ratio.</div>`;
   }
   return `<div class="ratio-hint"><span>${txt}</span>
     ${(c.ratio ?? 100) !== pick ? `<button class="btn" data-act="ratio-set" data-v="${pick}">Use ${pick}%</button>` : '<span class="ok">✓ using the suggestion</span>'}</div>`;
@@ -304,7 +306,10 @@ function renderCurves() {
         <div class="seg">${['Graph', 'Flat', 'Mix'].map((t) => `<button data-act="ctype" data-v="${t}" class="${c.type === t ? 'on' : ''}">${t}</button>`).join('')}</div>
         ${body}
       </div>
-      <div class="used">${used.length ? 'Drives: ' + used.map(esc).join(', ') : 'Not used by any fan'}</div>
+      <div class="drives"><span class="lbl">Drives</span>${pickableFans().map((f) => {
+        const a = profile().controls[f.id], on = !!(a?.enabled && a.curveId === c.id);
+        return `<button class="fchip ${on ? 'on' : ''}" data-act="curve-fan" data-v="${esc(f.id)}" title="${on ? 'Click to hand this fan back to the BIOS' : 'Click to drive this fan with this curve'}">${esc(fanName(f))}</button>`;
+      }).join('')}</div>
     </div>`;
   };
   $('#view-curves').innerHTML = `
@@ -347,13 +352,90 @@ function renderSensors() {
       <button class="icon-btn" data-act="device-rename" data-v="${esc(g.key)}" title="Name this device">${ICON.pencil}</button></h4>${g.temps.map((t) =>
       isLimit(t)
         ? `<div class="srow limit" data-temp="${esc(t.id)}" title="The drive's own threshold, not a reading: it throttles (warning) or shuts down (critical) at this temperature"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><span class="sub">drive limit</span></div>`
-        : `<div class="srow ${t.id === hw.cpuTempId ? 'cpu' : ''}" data-temp="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('');
+        : `<div class="srow ${t.id === hw.cpuTempId ? 'cpu' : ''}" data-temp="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('') +
+    (hw.loads?.length ? `<div class="sec" style="margin-top:22px"><h3>Load</h3><span class="count">what auto profile switching looks at</span></div>` +
+      tempGroups(hw.loads).map((g) => `<div class="sensor-group"><h4><span class="dev-name">${esc(g.title)}</span><span class="dev-model">${esc(g.model)}</span></h4>${g.temps.map((t) =>
+        `<div class="srow load" data-loadrow="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('') : '');
+}
+
+// Fans worth offering in pickers: the ones the Controls page shows by default.
+const pickableFans = () => hw.fans.filter((f) => !(cfg.hiddenFans ?? []).includes(f.id) && (!cfg.hideUnconnected || connected(f)));
+
+// ---------------------------------------------------------------- auto profile switching
+function ensureAutoDefaults() {
+  cfg.auto ??= { enabled: false, baseProfileId: null, rules: [], upDelaySec: 3, downDelaySec: 20 };
+  if (cfg.auto.rules?.length) return;
+  const ps = cfg.profiles, byName = (re) => ps.find((p) => re.test(p.name));
+  const quiet = byName(/silent|quiet/i) ?? ps[0];
+  const mid = byName(/balanc|normal/i) ?? ps[Math.min(1, ps.length - 1)];
+  const hi = byName(/perform|game|turbo|max/i) ?? ps[ps.length - 1];
+  const L = hw.loads ?? [];
+  const cpu = L.find((l) => /cpu/.test(l.device) && /total/i.test(l.name));
+  // "D3D 3D" is what games and apps actually drive; some AMD cards report GPU Core as 0 all the time.
+  const gpu = L.find((l) => /gpu/.test(l.device) && l.name === 'D3D 3D') ?? L.find((l) => /gpu/.test(l.device) && /core/i.test(l.name)) ?? L.find((l) => /gpu/.test(l.device));
+  const rules = [];
+  if (gpu) rules.push({ profileId: hi.id, sensorId: gpu.id, above: 60 });
+  if (cpu) rules.push({ profileId: hi.id, sensorId: cpu.id, above: 70 });
+  if (gpu) rules.push({ profileId: mid.id, sensorId: gpu.id, above: 25 });
+  if (cpu) rules.push({ profileId: mid.id, sensorId: cpu.id, above: 30 });
+  cfg.auto.rules = rules; cfg.auto.baseProfileId ??= quiet.id;
+}
+
+function autoCard() {
+  const a = cfg.auto ?? { enabled: false, rules: [], upDelaySec: 3, downDelaySec: 20 };
+  const profOpts = (sel) => cfg.profiles.map((p) => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  const loadOpts = (sel) => (sel && !(hw.loads ?? []).some((l) => l.id === sel) ? `<option selected>Missing sensor</option>` : '') +
+    tempGroups(hw.loads ?? []).map((g) => `<optgroup label="${esc(g.title)} · ${esc(g.model)}">${g.temps.map((t) =>
+      `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>`).join('');
+  const rules = (a.rules ?? []).map((r, i) => `<div class="rule" data-rule="${i}">
+      <span class="rn">${i + 1}</span><span class="w">Use</span><select data-auto="profileId">${profOpts(r.profileId)}</select>
+      <span class="w">while</span><select data-auto="sensorId">${loadOpts(r.sensorId)}</select>
+      <span class="w">is above</span><input type="number" min="0" max="100" value="${r.above}" data-auto="above"><span class="w">%</span>
+      <span class="lv" data-load="${esc(r.sensorId)}">—</span>
+      <button class="icon-btn" data-act="rule-up" title="Check this rule earlier" ${i ? '' : 'disabled'}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+      <button class="icon-btn danger" data-act="rule-del" title="Remove rule">${ICON.trash}</button></div>`).join('');
+  return `<div class="card set-card auto-card"><h4>Auto profile switching
+      <label class="sw" title="Let FanDeck pick the profile"><input type="checkbox" data-act="auto-enable" ${a.enabled ? 'checked' : ''}><span></span></label></h4>
+    <div class="auto-now" data-l="auto-now"></div>
+    ${a.rules?.length ? `<div class="sub">Checked top to bottom; the first rule that's true wins. Picking a profile yourself turns auto off.</div><div class="rules">${rules}</div>`
+      : '<div class="sub">Turn it on to start with sensible rules: Performance while gaming or under heavy CPU load, Balanced for medium load, Silent otherwise.</div>'}
+    ${a.rules ? `<div class="auto-foot"><button class="btn" data-act="rule-add">${ICON.plus}Add rule</button>
+      <span class="set-inline">Otherwise use <select data-autoset="baseProfileId">${profOpts(a.baseProfileId)}</select></span>
+      <span class="set-inline" title="A heavier profile kicks in once the load has held this long">Speed up after <input type="number" min="0" max="600" value="${a.upDelaySec}" data-autoset="upDelaySec"> s</span>
+      <span class="set-inline" title="Waiting before going quieter stops fans yo-yoing between loading screens">Calm down after <input type="number" min="0" max="600" value="${a.downDelaySec}" data-autoset="downDelaySec"> s</span></div>` : ''}
+  </div>`;
+}
+
+// One click: exhaust fans follow the intake fans' curve at the ratio that keeps slight positive pressure.
+function balanceAirflow() {
+  const s = airflowState();
+  const ratio = Math.round(s.intake / s.exhaust * 0.9 * 20) * 5;
+  const fansOf = (role) => hw.fans.filter((f) => fanMeta(f).role === role && !(cfg.hiddenFans ?? []).includes(f.id));
+  const intakes = fansOf('Intake'), exhausts = fansOf('Exhaust');
+  confirmBox('Balance airflow',
+    `Your ${s.exhaust} exhaust fans will run at ${ratio}% of your ${s.intake} intake fans' speed (never below 25%), in every profile. ` +
+    `That's a bit under equal airflow, so the case keeps slight positive pressure and pulls less dust in through gaps.\n\nYou can fine-tune it on the "Exhaust (follows intake)" curve.`,
+    'Balance', () => {
+      let done = 0;
+      for (const p of cfg.profiles) {
+        const src = intakes.map((f) => p.controls[f.id]).find((a) => a?.enabled && a.curveId)?.curveId;
+        if (!src) continue;
+        let mix = p.curves.find((c) => c.name === 'Exhaust (follows intake)');
+        if (!mix) { mix = { ...defaultCurve('Exhaust (follows intake)'), type: 'Mix' }; p.curves.push(mix); }
+        Object.assign(mix, { type: 'Mix', function: 'Max', inputs: [src], ratio, minPercent: 25 });
+        for (const f of exhausts) p.controls[f.id] = { enabled: true, curveId: mix.id };
+        done++;
+      }
+      commit();
+      toast(done ? `Balanced in ${done} profile${done === 1 ? '' : 's'}: exhaust at ${ratio}% of intake.` : 'Switch your intake fans on first, so there is a curve to follow.', !done);
+    });
 }
 
 function renderSettings() {
   $('#view-settings').innerHTML = `
     <div class="sec"><h3>Settings</h3></div>
     <div class="grid wide">
+      ${autoCard()}
       <div class="card set-card"><h4>Safety</h4>
         <div class="set-row"><span class="lbl">Full speed above<span class="sub">CPU temperature that forces every managed fan to 100%</span></span><input type="number" min="60" max="105" value="${cfg.panicTemp}" data-set="panicTemp"><span>°C</span></div>
         <div class="set-row"><span class="lbl">Speed up rate<span class="sub">max % per second</span></span><input type="number" min="1" max="100" value="${cfg.rampUpPerSec}" data-set="rampUpPerSec"><span>%/s</span></div>
@@ -403,6 +485,19 @@ function updateLive() {
       const spin = l.rpm > 0 ? Math.max(0.15, Math.round(60 / l.rpm * 40 * 10) / 10) : 0;
       ic.style.setProperty('--spin', spin + 's'); ic.style.setProperty('--play', spin ? 'running' : 'paused');
     }
+  });
+
+  if (cfg.auto?.enabled && live.autoReason != null)
+    $('#status .sp').insertAdjacentHTML('beforebegin', `<span class="auto-st">Auto <b>${esc(live.autoReason)}</b>${live.autoPending ? ` · switching to ${esc(live.autoPending)}…` : ''}</span>`);
+  const now = $('[data-l=auto-now]');
+  if (now) now.innerHTML = !cfg.auto?.enabled ? 'Off. Turn it on and FanDeck changes profile for you.'
+    : `Using <b>${esc(profile().name)}</b>${live.autoReason ? ` · ${esc(live.autoReason)}` : ''}${live.autoPending ? ` · switching to <b>${esc(live.autoPending)}</b> if it holds` : ''}`;
+  const loadV = (id) => { const v = live.loads?.[id]; return v == null ? null : v; };
+  document.querySelectorAll('[data-load]').forEach((el) => { el.textContent = 'now ' + fmt(loadV(el.dataset.load)) + '%'; });
+  document.querySelectorAll('[data-loadrow]').forEach((el) => {
+    const v = loadV(el.dataset.loadrow);
+    el.querySelector('[data-l=t]').textContent = v == null ? '—' : fmt(v) + ' %';
+    el.querySelector('.bar > i').style.width = Math.max(0, Math.min(100, v ?? 0)) + '%';
   });
 
   const afl = $('[data-l=af-label]');
@@ -518,7 +613,11 @@ document.addEventListener('click', (e) => {
   if (tab) { view = tab.dataset.view; renaming = null; closeMenu(); return render(); }
   if (e.target.closest('#profileBtn')) return toggleMenu();
   const pm = e.target.closest('#profileMenu button');
-  if (pm) { cfg.activeProfileId = pm.dataset.id; closeMenu(); return commit(); }
+  if (pm) {
+    cfg.activeProfileId = pm.dataset.id; closeMenu();
+    if (cfg.auto?.enabled) { cfg.auto.enabled = false; toast('Auto switching is off because you picked a profile. Click Auto to turn it back on.'); }
+    return commit();
+  }
   if (!e.target.closest('#profileMenu')) closeMenu();
 
   const btn = e.target.closest('[data-act]'); if (!btn || btn.tagName === 'INPUT' || btn.tagName === 'SELECT') return;
@@ -561,6 +660,23 @@ document.addEventListener('click', (e) => {
         commit();
       });
     }
+    case 'auto-toggle':
+      ensureAutoDefaults(); cfg.auto.enabled = !cfg.auto.enabled;
+      toast(cfg.auto.enabled ? 'Auto switching on: FanDeck picks the profile from load. Rules are under Settings.' : 'Auto switching off.');
+      return commit();
+    case 'rule-add': {
+      const cpu = (hw.loads ?? []).find((l) => /cpu/.test(l.device) && /total/i.test(l.name)) ?? hw.loads?.[0];
+      cfg.auto.rules.push({ profileId: profile().id, sensorId: cpu?.id ?? null, above: 50 }); return commit();
+    }
+    case 'rule-del': cfg.auto.rules.splice(+btn.closest('[data-rule]').dataset.rule, 1); return commit();
+    case 'rule-up': { const i = +btn.closest('[data-rule]').dataset.rule, r = cfg.auto.rules; if (i > 0) [r[i - 1], r[i]] = [r[i], r[i - 1]]; return commit(); }
+    case 'curve-fan': {
+      const a = assign(btn.dataset.v);
+      if (a.enabled && a.curveId === c.id) { a.enabled = false; toast(`${fanName(hw.fans.find((f) => f.id === btn.dataset.v))} is back on the BIOS curve.`); }
+      else { a.curveId = c.id; a.enabled = true; }
+      return commit();
+    }
+    case 'balance': return balanceAirflow();
     case 'ratio-set': c.ratio = +btn.dataset.v; if (!c.minPercent) c.minPercent = 25; return commit();
     case 'curve-new': {
       const n = defaultCurve(uniqueName('Curve', profile().curves.map((x) => x.name)));
@@ -590,6 +706,16 @@ document.addEventListener('change', (e) => {
   const el = e.target, act = el.dataset.act;
   const fanEl = el.closest('[data-fan]'), curveEl = el.closest('[data-curve]');
   const c = curveEl && curveById(curveEl.dataset.curve);
+  if (el.dataset.auto) {
+    const r = cfg.auto.rules[+el.closest('[data-rule]').dataset.rule];
+    r[el.dataset.auto] = el.dataset.auto === 'above' ? Math.max(0, Math.min(100, +el.value || 0)) : el.value;
+    return commit();
+  }
+  if (el.dataset.autoset) {
+    const k = el.dataset.autoset;
+    cfg.auto[k] = k === 'baseProfileId' ? el.value : Math.max(0, Math.min(600, +el.value || 0));
+    return commit({ render: false });
+  }
   if (el.dataset.set) { const v = parseFloat(el.value); if (!Number.isNaN(v)) { cfg[el.dataset.set] = v; commit({ render: false }); } return; }
   switch (act) {
     case 'enable': {
@@ -605,6 +731,7 @@ document.addEventListener('change', (e) => {
     case 'mixin': c.inputs = el.checked ? [...c.inputs, el.dataset.v] : c.inputs.filter((i) => i !== el.dataset.v); return commit({ render: false });
     case 'flat': return commit({ render: false });
     case 'ratio': case 'minpct': return commit(); // re-render so the suggestion updates
+    case 'auto-enable': ensureAutoDefaults(); cfg.auto.enabled = el.checked; return commit();
     case 'startup': return send({ cmd: 'startup', on: el.checked });
     case 'hide-unconn': cfg.hideUnconnected = el.checked; return commit();
   }
@@ -692,6 +819,11 @@ if (!host) {
     ['/gpu-amd/0/temperature/0', 'GPU Core', 'Radeon RX 580 Series'],
   ].map(([id, name, group]) => ({ id, name, group, label: `${group} › ${name}`, device: id.split('/temperature')[0] }));
   const cpuId = temps[0].id;
+  const loads = [
+    ['/amdcpu/0/load/0', 'CPU Total', 'AMD Ryzen 5 5500'], ['/amdcpu/0/load/1', 'CPU Core Max', 'AMD Ryzen 5 5500'],
+    ['/gpu-amd/0/load/0', 'GPU Core', 'Radeon RX 580 Series'], ['/gpu-amd/0/load/1', 'GPU Memory', 'Radeon RX 580 Series'],
+    ['/ram/load/0', 'Memory', 'Total Memory'], ['/nvme/0/load/0', 'Total Activity', 'NE-1TB 2280'],
+  ].map(([id, name, group]) => ({ id, name, group, label: `${group} › ${name}`, device: id.split('/load')[0] }));
   const mk = (name, a, b) => {
     const cc = { id: uid(), name: 'CPU', type: 'Graph', sourceId: cpuId, points: a.map(([t, p]) => ({ temp: t, percent: p })), flatPercent: 50, function: 'Max', inputs: [] };
     const cs = { id: uid(), name: 'Case', type: 'Graph', sourceId: cpuId, points: b.map(([t, p]) => ({ temp: t, percent: p })), flatPercent: 50, function: 'Max', inputs: [] };
@@ -708,7 +840,7 @@ if (!host) {
     [`${sio}/control/2`]: { role: 'Exhaust', count: 2, note: '2x top fans' }, [`${sio}/control/3`]: { role: 'Exhaust', count: 1, note: null },
     [`${sio}/control/4`]: { role: 'Intake', count: 2, note: '2x bottom fans' } }, hiddenFans: [], hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
   onHost({ type: 'init', config: mock.cfg,
-    hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps },
+    hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps, loads },
     env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' } });
   const tick = () => {
     mock.t++;
@@ -725,7 +857,19 @@ if (!host) {
       const has = f.isGpu || rpm0[i] > 0;
       lf[f.id] = { rpm: has ? Math.round((f.isGpu ? 3200 : names[i].includes('CPU') ? 2600 : 1900) * duty / 100) : 0, duty, managed, seen: has };
     });
-    onHost({ type: 'live', cpu, panic: false, activeProfileId: mock.cfg.activeProfileId, fans: lf, temps: tv, curves: cv });
+    // fake workload: idle → browsing → gaming, on a loop
+    const ph = (mock.t % 60) / 60;
+    const lv = { [loads[0].id]: ph < .33 ? 6 : ph < .66 ? 38 : 55, [loads[1].id]: ph < .33 ? 15 : 70, [loads[2].id]: ph < .33 ? 3 : ph < .66 ? 12 : 92,
+      [loads[3].id]: ph < .66 ? 8 : 60, [loads[4].id]: 46, [loads[5].id]: 2 };
+    let autoReason = null;
+    const au = mock.cfg.auto;
+    if (au?.enabled) { // demo: same rules, no hold delays
+      const r = au.rules.find((r) => lv[r.sensorId] > r.above);
+      autoReason = r ? `${loads.find((l) => l.id === r.sensorId)?.label} ${Math.round(lv[r.sensorId])}% > ${r.above}%` : 'all loads below their thresholds';
+      const want = r ? r.profileId : au.baseProfileId;
+      if (want && want !== mock.cfg.activeProfileId && mock.cfg.profiles.some((p) => p.id === want)) { mock.cfg.activeProfileId = want; onHost({ type: 'config', config: mock.cfg }); }
+    }
+    onHost({ type: 'live', cpu, panic: false, activeProfileId: mock.cfg.activeProfileId, fans: lf, temps: tv, curves: cv, loads: lv, autoReason });
   };
   tick(); setInterval(tick, 1000);
 } else {

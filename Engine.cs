@@ -28,6 +28,9 @@ public sealed class Engine : IDisposable
     int _saveCountdown;
     List<string> _conflicts = new();
     DateTime _conflictsAt = DateTime.MinValue;
+    string? _autoCandidate;
+    float _autoHeld;
+    string? _autoReason;
 
     public Engine()
     {
@@ -54,6 +57,7 @@ public sealed class Engine : IDisposable
                 var now = DateTime.UtcNow;
                 float dt = (float)Math.Clamp((now - _last).TotalSeconds, 0.1, 5);
                 _last = now;
+                AutoSwitchStep(dt);
                 try { _hw.Tick(_cfg, dt); }
                 catch (Exception ex) { Broadcast(new { type = "error", message = ex.Message }); }
 
@@ -68,6 +72,41 @@ public sealed class Engine : IDisposable
             if (live != null) BroadcastRaw(live);
         }
         finally { Volatile.Write(ref _ticking, 0); }
+    }
+
+    /// <summary>Pick the profile from current loads; switch once the change has held for the delay.</summary>
+    void AutoSwitchStep(float dt)
+    {
+        var auto = _cfg.Auto;
+        if (auto is not { Enabled: true }) { _autoReason = null; _autoCandidate = null; return; }
+        var rules = auto.Rules.Where(r => _cfg.Profiles.Any(p => p.Id == r.ProfileId)).ToList();
+        string? want = null; int wantPrio = rules.Count;
+        for (int i = 0; i < rules.Count; i++)
+        {
+            var v = _hw.ReadLoad(rules[i].SensorId);
+            if (v is float load && load > rules[i].Above)
+            {
+                want = rules[i].ProfileId; wantPrio = i;
+                var name = _hw.Loads.FirstOrDefault(l => l.Id == rules[i].SensorId)?.Label ?? "load";
+                _autoReason = $"{name} {load:0}% > {rules[i].Above:0}%";
+                break;
+            }
+        }
+        if (want == null)
+        {
+            want = _cfg.Profiles.Any(p => p.Id == auto.BaseProfileId) ? auto.BaseProfileId : _cfg.Active.Id;
+            _autoReason = "all loads below their thresholds";
+        }
+        if (want == _cfg.Active.Id) { _autoCandidate = null; _autoHeld = 0; return; }
+        if (want != _autoCandidate) { _autoCandidate = want; _autoHeld = 0; }
+        _autoHeld += dt;
+        int curPrio = rules.FindIndex(r => r.ProfileId == _cfg.Active.Id);
+        if (curPrio < 0) curPrio = rules.Count;
+        float delay = wantPrio < curPrio ? auto.UpDelaySec : auto.DownDelaySec;
+        if (_autoHeld < delay) return;
+        _cfg.ActiveProfileId = want; _autoCandidate = null; _autoHeld = 0;
+        MarkDirty();
+        Broadcast(new { type = "config", config = _cfg });
     }
 
     void TrySave()
@@ -92,6 +131,7 @@ public sealed class Engine : IDisposable
             cpuTempId = _hw.CpuTemp?.Id,
             fans = _hw.Fans.Select(f => new { id = f.Id, defaultName = f.DefaultName, isGpu = f.IsGpu, hasRpm = f.Rpm != null }),
             temps = _hw.Temps.Select(t => new { id = t.Id, label = t.Label, name = t.Sensor.Name, group = t.Group, device = t.Sensor.Hardware.Identifier.ToString() }),
+            loads = _hw.Loads.Select(t => new { id = t.Id, label = t.Label, name = t.Sensor.Name, group = t.Group, device = t.Sensor.Hardware.Identifier.ToString() }),
         },
         env = new
         {
@@ -118,6 +158,9 @@ public sealed class Engine : IDisposable
             seen = f.SeenSpinning,
         }),
         temps = _hw.Temps.ToDictionary(t => t.Id, t => t.Sensor.Value),
+        loads = _hw.Loads.ToDictionary(t => t.Id, t => t.Sensor.Value),
+        autoReason = _autoReason,
+        autoPending = _autoCandidate == null ? null : _cfg.Profiles.FirstOrDefault(p => p.Id == _autoCandidate)?.Name,
         curves = _hw.CurveValues,
     };
 
@@ -136,6 +179,7 @@ public sealed class Engine : IDisposable
                 case "setConfig":
                     AppConfig? next = null;
                     try { next = m!["config"].Deserialize<AppConfig>(AppConfig.Opts); } catch { }
+                    if (next != null) next.Auto ??= new();
                     if (next is { Profiles.Count: > 0 })
                     {
                         if (next.Profiles.All(p => p.Id != next.ActiveProfileId)) next.ActiveProfileId = next.Profiles[0].Id;
@@ -147,7 +191,10 @@ public sealed class Engine : IDisposable
                     var id = (string?)m!["id"];
                     if (_cfg.Profiles.Any(p => p.Id == id))
                     {
-                        _cfg.ActiveProfileId = id; MarkDirty();
+                        _cfg.ActiveProfileId = id;
+                        // Picking a profile by hand means "this one, please": stop auto switching over it.
+                        if ((bool?)m!["manual"] != false) _cfg.Auto.Enabled = false;
+                        MarkDirty();
                         Broadcast(new { type = "config", config = _cfg });
                     }
                     break;

@@ -24,6 +24,8 @@ public sealed class HardwareService : IDisposable
     Computer _pc;
     public List<FanChannel> Fans { get; } = new();
     public List<TempSource> Temps { get; } = new();
+    /// <summary>Load (%) sensors used for automatic profile switching: CPU, GPU, drives, memory.</summary>
+    public List<TempSource> Loads { get; } = new();
     public string BoardName { get; private set; } = "?";
     public string? SuperIoName { get; private set; }
     public bool Panic { get; private set; }
@@ -53,6 +55,7 @@ public sealed class HardwareService : IDisposable
         IsCpuEnabled = true,
         IsGpuEnabled = true,
         IsStorageEnabled = true,
+        IsMemoryEnabled = true,
     };
 
     static bool HasSuperIo(Computer pc) =>
@@ -93,7 +96,26 @@ public sealed class HardwareService : IDisposable
             }
             foreach (var t in hw.Sensors.Where(s => s.SensorType == SensorType.Temperature))
                 Temps.Add(new TempSource(t.Identifier.ToString(), $"{hw.Name} › {t.Name}", hw.Name, t));
+            foreach (var l in hw.Sensors.Where(s => s.SensorType == SensorType.Load && UsefulLoad(s)))
+                Loads.Add(new TempSource(l.Identifier.ToString(), $"{hw.Name} › {l.Name}", hw.Name, l));
         }
+    }
+
+    // Keep the loads that say what the PC is doing; per-core, per-engine and per-direction ones are noise.
+    static bool UsefulLoad(ISensor s)
+    {
+        var n = s.Name;
+        if (s.Hardware.HardwareType == HardwareType.Cpu) return n.StartsWith("CPU Total") || n.StartsWith("CPU Core Max");
+        if (n.StartsWith("D3D ")) return n is "D3D 3D" or "D3D Video Decode" or "D3D Compute 0";
+        if (n is "Read Activity" or "Write Activity") return false;
+        return !n.Contains("Used Space", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public float? ReadLoad(string? id)
+    {
+        if (id == null) return null;
+        var v = Loads.FirstOrDefault(l => l.Id == id)?.Sensor.Value;
+        return v is >= 0 and <= 100 ? v : null;
     }
 
     /// <summary>Best guess at the CPU package temperature, for defaults and panic mode.</summary>

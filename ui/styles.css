@@ -242,3 +242,38 @@ body.is-offline #profilebar, body.is-offline #tabs { visibility: hidden; }
 .stepper button { width: 32px; height: 30px; background: #232323; font-size: 16px; }
 .stepper button:hover { background: #2d2d2d; }
 .stepper span { width: 40px; text-align: center; font-size: 15px; }
+
+/* ---------- auto profile switching ---------- */
+#autoBtn { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; margin-right: 8px; border-radius: 13px;
+  background: #2a2a2a; color: var(--muted); border: 1px solid #444; font: inherit; cursor: pointer; }
+#autoBtn i { width: 7px; height: 7px; border-radius: 50%; background: #555; }
+#autoBtn:hover { color: var(--text); border-color: #666; }
+#autoBtn.on { color: #fff; border-color: var(--accent); background: #173d25; }
+#autoBtn.on i { background: var(--accent-hi); box-shadow: 0 0 6px var(--accent-hi); }
+.auto-card { grid-column: 1 / -1; }
+.auto-card h4 { display: flex; align-items: center; justify-content: space-between; }
+.auto-now { margin: 2px 0 8px; font-size: 13px; }
+.auto-now b { color: var(--accent-hi); }
+.rules { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; }
+.rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; background: #1f1f1f; border: 1px solid #343434; border-radius: 4px; }
+.rule .rn { width: 18px; height: 18px; border-radius: 50%; background: #333; color: var(--muted); display: grid; place-items: center; font-size: 11px; flex: none; }
+.rule .w { color: var(--muted); flex: none; }
+.rule select { flex: 1; min-width: 120px; max-width: 230px; }
+.rule input[type=number] { flex: none; width: 56px; }
+.rule .lv { color: var(--muted); font-size: 12px; width: 64px; flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.rule .icon-btn:disabled { opacity: .3; pointer-events: none; }
+.auto-foot { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.auto-foot .btn svg { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
+.set-inline { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.set-inline select { flex: none; width: auto; color: var(--text); }
+.set-inline input[type=number] { flex: none; width: 56px; }
+.auto-st b { color: var(--accent-hi); }
+.srow.load .bar > i { background: linear-gradient(90deg, #0f7a37, var(--accent-hi)); }
+
+/* ---------- fan picker on curve cards ---------- */
+.drives { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.drives .lbl { color: var(--muted); font-size: 11.5px; margin-right: 2px; }
+.fchip { height: 22px; padding: 0 9px; border-radius: 11px; border: 1px solid #444; background: #232323; color: var(--muted); font: inherit; font-size: 11.5px; cursor: pointer; }
+.fchip:hover { color: var(--text); border-color: #666; }
+.fchip.on { background: #173d25; border-color: var(--accent); color: #fff; }
+.airflow .sp { flex: 1; }

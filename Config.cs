@@ -92,6 +92,27 @@ public class Profile
     }
 }
 
+/// <summary>"Use this profile while that load is above N%".</summary>
+public class AutoRule
+{
+    public string? ProfileId { get; set; }
+    public string? SensorId { get; set; }
+    public float Above { get; set; } = 50;
+}
+
+/// <summary>Picks the profile from what the PC is doing. Rules are checked top to bottom; the first that holds wins.</summary>
+public class AutoSwitch
+{
+    public bool Enabled { get; set; }
+    /// <summary>Profile to use when no rule holds (e.g. Silent).</summary>
+    public string? BaseProfileId { get; set; }
+    public List<AutoRule> Rules { get; set; } = new();
+    /// <summary>A heavier profile kicks in after the load has held this long.</summary>
+    public float UpDelaySec { get; set; } = 3;
+    /// <summary>Going back to a quieter profile waits this long, so fans don't yo-yo between loading screens.</summary>
+    public float DownDelaySec { get; set; } = 20;
+}
+
 public class AppConfig
 {
     public int Version { get; set; } = 2;
@@ -106,6 +127,7 @@ public class AppConfig
     public List<string> HiddenFans { get; set; } = new();
     /// <summary>User's names for sensor devices (keyed by hardware id, e.g. /nvme/0), e.g. "Games SSD".</summary>
     public Dictionary<string, string> DeviceNames { get; set; } = new();
+    public AutoSwitch Auto { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>
     public float PanicTemp { get; set; } = 90;
     public float RampDownPerSec { get; set; } = 3;
