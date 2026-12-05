@@ -113,6 +113,50 @@ public class AutoSwitch
     public float DownDelaySec { get; set; } = 20;
 }
 
+/// <summary>One RGB header/zone: the user's name for it and how many LEDs are on it.</summary>
+public class LightZone
+{
+    public string? Name { get; set; }
+    public int LedCount { get; set; }
+    public bool Reverse { get; set; }
+}
+
+/// <summary>One effect running on some zones (like a row in the OpenRGB Effects plugin).</summary>
+public class LightEffect
+{
+    public string Id { get; set; } = Curve.NewId();
+    public string Effect { get; set; } = "RainbowWave";
+    public bool Enabled { get; set; } = true;
+    public List<string> Zones { get; set; } = new();
+    public double Speed { get; set; } = 50;
+    public double Brightness { get; set; } = 100;
+    public List<string> Colors { get; set; } = new();
+    public bool RandomColors { get; set; }
+    public Dictionary<string, double> Options { get; set; } = new();
+}
+
+/// <summary>A named set of effects, like an Effects-plugin profile.</summary>
+public class LightScene
+{
+    public string Id { get; set; } = Curve.NewId();
+    public string Name { get; set; } = "Scene";
+    public List<LightEffect> Effects { get; set; } = new();
+}
+
+public class LightingConfig
+{
+    public bool Enabled { get; set; }
+    public double Brightness { get; set; } = 100;
+    public Dictionary<string, LightZone> Zones { get; set; } = new();
+    public List<LightScene> Scenes { get; set; } = new();
+    public string? ActiveSceneId { get; set; }
+    /// <summary>Set once we've tried adopting the user's OpenRGB effect profiles.</summary>
+    public bool Imported { get; set; }
+
+    [JsonIgnore]
+    public LightScene? Active => Scenes.FirstOrDefault(s => s.Id == ActiveSceneId) ?? Scenes.FirstOrDefault();
+}
+
 public class AppConfig
 {
     public int Version { get; set; } = 2;
@@ -128,6 +172,7 @@ public class AppConfig
     /// <summary>User's names for sensor devices (keyed by hardware id, e.g. /nvme/0), e.g. "Games SSD".</summary>
     public Dictionary<string, string> DeviceNames { get; set; } = new();
     public AutoSwitch Auto { get; set; } = new();
+    public LightingConfig Lighting { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>
     public float PanicTemp { get; set; } = 90;
     public float RampDownPerSec { get; set; } = 3;

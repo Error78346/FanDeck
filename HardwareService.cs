@@ -221,7 +221,7 @@ public sealed class HardwareService : IDisposable
     public static bool PawnIoInstalled => ServiceExists("PawnIO");
 
     public static List<string> ConflictingServices() =>
-        new[] { "MSI_Center_Service", "MSI_Case_Service", "Dragon Center Service" }.Where(IsRunning).ToList();
+        new[] { "MSI_Center_Service", "MSI_Case_Service", "Mystic_Light_Service", "LEDKeeper2", "Dragon Center Service" }.Where(IsRunning).ToList();
 
     static bool IsRunning(string svc)
     {

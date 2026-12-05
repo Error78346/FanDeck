@@ -31,15 +31,38 @@ public sealed class Engine : IDisposable
     string? _autoCandidate;
     float _autoHeld;
     string? _autoReason;
+    LightingEngine? _light;
+    bool _openRgbRunning;
 
     public Engine()
     {
         _hw = new HardwareService();
         _cfg = AppConfig.Load(_hw);
+        SetUpLighting();
     }
+
+    /// <summary>First run with lighting: adopt the user's OpenRGB effect profiles, or start with a rainbow.</summary>
+    void SetUpLighting()
+    {
+        var lc = _cfg.Lighting ??= new LightingConfig();
+        if (lc.Imported) return;
+        lc.Imported = true;
+        int n = 0;
+        try { n = LightingEngine.ImportOpenRgb(lc, new List<string>()); } catch { }
+        if (lc.Scenes.Count == 0)
+            lc.Scenes.Add(new LightScene { Name = "Rainbow", Effects = { new LightEffect { Effect = "RainbowWave", Zones = { "jrainbow1", "jrainbow2" } } } });
+        lc.ActiveSceneId ??= lc.Scenes[0].Id;
+        lc.Enabled = n > 0; // the user was already running effects in OpenRGB: carry on with them
+        MarkDirty();
+    }
+
+    /// <summary>Back from sleep/hibernation: the RGB controller lost power, so re-arm it.</summary>
+    public void OnResume() => _light?.Reinit();
 
     public void Start()
     {
+        _light = new LightingEngine(() => _cfg);
+        _light.Start();
         _timer = new System.Threading.Timer(_ => Tick(), null, 0, 1000);
         _ = AcceptLoop(_cts.Token);
     }
@@ -65,6 +88,7 @@ public sealed class Engine : IDisposable
                 if (DateTime.UtcNow - _conflictsAt > TimeSpan.FromSeconds(30))
                 {
                     _conflicts = HardwareService.ConflictingServices();
+                    try { _openRgbRunning = System.Diagnostics.Process.GetProcessesByName("OpenRGB").Length > 0; } catch { }
                     _conflictsAt = DateTime.UtcNow;
                 }
                 if (ClientCount > 0) live = Json(Live());
@@ -141,6 +165,13 @@ public sealed class Engine : IDisposable
             configPath = AppConfig.FilePath,
             service = true,
         },
+        lighting = new
+        {
+            zones = LightingEngine.ZoneDefs,
+            effects = Effects.Specs,
+            notAvailable = Effects.NotAvailable,
+            openRgbFound = LightingEngine.FindOpenRgbFolder() != null,
+        },
     };
 
     object Live() => new
@@ -160,6 +191,15 @@ public sealed class Engine : IDisposable
         temps = _hw.Temps.ToDictionary(t => t.Id, t => t.Sensor.Value),
         loads = _hw.Loads.ToDictionary(t => t.Id, t => t.Sensor.Value),
         autoReason = _autoReason,
+        lighting = _light == null ? null : new
+        {
+            connected = _light.Connected,
+            status = _light.Status,
+            fps = Math.Round(_light.Fps, 1),
+            recoveries = _light.Recoveries,
+            openRgbRunning = _openRgbRunning,
+            frame = _light.LastFrame,
+        },
         autoPending = _autoCandidate == null ? null : _cfg.Profiles.FirstOrDefault(p => p.Id == _autoCandidate)?.Name,
         curves = _hw.CurveValues,
     };
@@ -198,6 +238,19 @@ public sealed class Engine : IDisposable
                         Broadcast(new { type = "config", config = _cfg });
                     }
                     break;
+                case "importOpenRgb":
+                {
+                    var skipped = new List<string>();
+                    int n = LightingEngine.ImportOpenRgb(_cfg.Lighting, skipped);
+                    if (n > 0) { _cfg.Lighting.Enabled = true; MarkDirty(); Broadcast(new { type = "config", config = _cfg }); }
+                    from.Send(Json(new
+                    {
+                        type = "toast",
+                        message = n > 0 ? $"Imported {n} OpenRGB effect profile{(n == 1 ? "" : "s")}." + (skipped.Count > 0 ? $" Skipped (not available here): {string.Join(", ", skipped)}." : "")
+                                        : "No OpenRGB effect profiles found.",
+                    }));
+                    break;
+                }
                 case "restoreBios":
                     foreach (var p in _cfg.Profiles) foreach (var a in p.Controls.Values) a.Enabled = false;
                     MarkDirty();
@@ -320,6 +373,7 @@ public sealed class Engine : IDisposable
     {
         _cts.Cancel();
         _timer?.Dispose();
+        _light?.Dispose(); // lights keep their last frame
         lock (_lock)
         {
             if (_dirty) TrySave();
@@ -332,7 +386,12 @@ public sealed class Engine : IDisposable
 public class FanService : ServiceBase
 {
     Engine? _engine;
-    public FanService() { ServiceName = "FanDeck"; CanShutdown = true; CanStop = true; }
+    public FanService() { ServiceName = "FanDeck"; CanShutdown = true; CanStop = true; CanHandlePowerEvent = true; }
+    protected override bool OnPowerEvent(PowerBroadcastStatus status)
+    {
+        if (status is PowerBroadcastStatus.ResumeSuspend or PowerBroadcastStatus.ResumeAutomatic) _engine?.OnResume();
+        return true;
+    }
     protected override void OnStart(string[] args)
     {
         RequestAdditionalTime(30000); // Super I/O detection may retry for a few seconds

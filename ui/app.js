@@ -32,6 +32,7 @@ let cfg = null, hw = null, env = null, live = null;
 let view = 'controls';
 let renaming = null;          // "fan:<id>" | "curve:<id>" while an inline rename is open
 let showAll = false;          // show hidden + unconnected headers this session
+let lightDefs = null;         // lighting zones/effects from the service's init
 let offline = null;           // set while the FanDeck service can't be reached
 
 // ---------------------------------------------------------------- bridge
@@ -46,7 +47,8 @@ function commit({ render: r = true } = {}) {
 let upd = null, updManual = false;
 function onHost(m) {
   switch (m.type) {
-    case 'init': offline = null; cfg = m.config; hw = m.hw; env = m.env; render(); break;
+    case 'init': offline = null; cfg = m.config; hw = m.hw; env = m.env; lightDefs = m.lighting ?? null; render(); break;
+    case 'toast': toast(m.message); break;
     case 'offline': offline = m; render(); break;
     case 'config': cfg = m.config; render(); break;
     case 'live': {
@@ -105,7 +107,7 @@ function render() {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'view-' + view));
   renderBanners();
-  ({ controls: renderControls, curves: renderCurves, sensors: renderSensors, settings: renderSettings })[view]();
+  ({ controls: renderControls, curves: renderCurves, sensors: renderSensors, lighting: renderLighting, settings: renderSettings })[view]();
   updateLive();
   const r = $('.rename'); if (r) { r.focus(); r.select(); }
 }
@@ -512,6 +514,7 @@ function updateLive() {
     el.querySelector('.bar > i').style.width = Math.max(0, Math.min(100, v ?? 0)) + '%';
   });
 
+  updateLighting();
   const afl = $('[data-l=af-label]');
   if (afl) { const v = airflowVerdict(airflowState()); afl.textContent = v.label; $('[data-l=af-hint]').textContent = v.hint; }
 
@@ -853,12 +856,32 @@ if (!host) {
     mk('Balanced', [[35, 30], [55, 45], [68, 65], [78, 85], [85, 100]], [[35, 35], [60, 45], [75, 70], [85, 100]]),
     mk('Performance', [[30, 45], [50, 60], [65, 85], [75, 100]], [[30, 50], [55, 65], [70, 90], [78, 100]]),
   ];
-  mock = { cfg: { version: 2, profiles, activeProfileId: profiles[1].id, fanNames: {}, fanMeta: {
+  const greenScene = { id: uid(), name: 'green', effects: [
+    { id: uid(), effect: 'CustomGradientWave', enabled: true, zones: ['jrainbow1'], speed: 25, brightness: 43, colors: ['#ff0000', '#ff00e6', '#0000ff', '#00b4ff', '#00aa00', '#aaff00', '#ffaa00', '#ff0000'], randomColors: false, options: { spread: 1 } },
+    { id: uid(), effect: 'Fill', enabled: true, zones: ['jrainbow2'], speed: 50, brightness: 100, colors: ['#38ff00'], randomColors: false, options: {} }] };
+  const lightingCfg = { enabled: true, brightness: 100, zones: { jrainbow1: { name: 'Case strip', ledCount: 52, reverse: false }, jrainbow2: { name: null, ledCount: 8, reverse: false } },
+    scenes: [greenScene, { id: uid(), name: 'Rainbow', effects: [{ id: uid(), effect: 'RainbowWave', enabled: true, zones: ['jrainbow1', 'jrainbow2'], speed: 25, brightness: 100, colors: [], randomColors: false, options: {} }] }],
+    activeSceneId: greenScene.id, imported: true };
+  mock = { cfg: { version: 2, profiles, lighting: lightingCfg, activeProfileId: profiles[1].id, fanNames: {}, fanMeta: {
     [`${sio}/control/2`]: { role: 'Exhaust', count: 2, note: '2x top fans' }, [`${sio}/control/3`]: { role: 'Exhaust', count: 1, note: null },
     [`${sio}/control/4`]: { role: 'Intake', count: 2, note: '2x bottom fans' } }, hiddenFans: [], hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
   onHost({ type: 'init', config: mock.cfg,
     hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps, loads },
-    env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' } });
+    env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' },
+    lighting: {
+      zones: [
+        { id: 'jrainbow1', defaultName: 'JRAINBOW1', kind: 'Addressable 5V', maxLeds: 200, defaultLeds: 40, resizable: true },
+        { id: 'jrainbow2', defaultName: 'JRAINBOW2', kind: 'Addressable 5V', maxLeds: 240, defaultLeds: 40, resizable: true },
+        { id: 'jrgb1', defaultName: 'JRGB1', kind: '12V RGB', maxLeds: 1, defaultLeds: 1, resizable: false },
+        { id: 'jrgb2', defaultName: 'JRGB2', kind: '12V RGB', maxLeds: 1, defaultLeds: 1, resizable: false },
+        { id: 'onboard', defaultName: 'Onboard', kind: 'Board LEDs', maxLeds: 6, defaultLeds: 6, resizable: false }],
+      effects: [
+        { id: 'Fill', name: 'Fill', group: 'Static', colors: 1, options: [], hint: 'One solid colour' },
+        { id: 'Breathing', name: 'Breathing', group: 'Basic', colors: 2, options: [] },
+        { id: 'RainbowWave', name: 'Rainbow wave', group: 'Waves', colors: 0, options: [{ key: 'width', label: 'Rainbows across zone', min: 0.25, max: 4, default: 1, step: 0.25 }] },
+        { id: 'CustomGradientWave', name: 'Custom gradient wave', group: 'Waves', colors: 6, options: [{ key: 'spread', label: 'Gradients across zone', min: 0.25, max: 4, default: 1, step: 0.25 }, { key: 'reverse', label: 'Reverse', min: 0, max: 1, default: 0, step: 1 }] },
+        { id: 'Comet', name: 'Comet', group: 'Motion', colors: 1, options: [{ key: 'tail', label: 'Tail length', min: 5, max: 80, default: 30, step: 1 }] }],
+      notAvailable: ['Ambient', 'AudioVisualizer', 'GifPlayer', 'Shaders'], openRgbFound: true } });
   const tick = () => {
     mock.t++;
     const cpu = 52 + 8 * Math.sin(mock.t / 6);
@@ -886,9 +909,189 @@ if (!host) {
       const want = r ? r.profileId : au.baseProfileId;
       if (want && want !== mock.cfg.activeProfileId && mock.cfg.profiles.some((p) => p.id === want)) { mock.cfg.activeProfileId = want; onHost({ type: 'config', config: mock.cfg }); }
     }
-    onHost({ type: 'live', cpu, panic: false, activeProfileId: mock.cfg.activeProfileId, fans: lf, temps: tv, curves: cv, loads: lv, autoReason });
+    // demo lighting frame: a rough stand-in for the service's renderer
+    const frame = {};
+    const L = mock.cfg.lighting, sc = L.scenes.find((x) => x.id === L.activeSceneId) ?? L.scenes[0];
+    for (const z of lightDefs.zones) {
+      const n = zoneLeds(z), fx = sc?.effects.find((f) => f.enabled && f.zones.includes(z.id));
+      frame[z.id] = Array.from({ length: n }, (_, i) => {
+        if (!fx) return '#000000';
+        const x = (i + 0.5) / n, t = mock.t * fx.speed / 50;
+        if (fx.effect === 'Fill') return fx.colors[0];
+        if (fx.effect === 'CustomGradientWave') return fx.colors[Math.floor(((x - t * 0.15) % 1 + 1) % 1 * fx.colors.length)];
+        return `hsl(${Math.round(((x - t * 0.2) % 1 + 1) % 1 * 360)} 100% 50%)`;
+      });
+    }
+    onHost({ type: 'live', cpu, panic: false, activeProfileId: mock.cfg.activeProfileId, fans: lf, temps: tv, curves: cv, loads: lv, autoReason,
+      lighting: { connected: true, status: 'running', fps: 30, recoveries: 0, openRgbRunning: false, frame } });
   };
   tick(); setInterval(tick, 1000);
 } else {
   send({ cmd: 'ready' });
 }
+
+// ---------------------------------------------------------------- lighting (MSI Mystic Light)
+var LIGHT_ICON = '<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>';
+function lcfg() { return (cfg.lighting ??= { enabled: false, brightness: 100, zones: {}, scenes: [], activeSceneId: null }); }
+function scene() { const l = lcfg(); return l.scenes.find((s) => s.id === l.activeSceneId) ?? l.scenes[0]; }
+function zoneCfg(id) { return (lcfg().zones[id] ??= { name: null, ledCount: 0, reverse: false }); }
+function zoneName(z) { return lcfg().zones[z.id]?.name || z.defaultName; }
+function zoneLeds(z) { return z.resizable && lcfg().zones[z.id]?.ledCount > 0 ? Math.min(lcfg().zones[z.id].ledCount, z.maxLeds) : z.defaultLeds; }
+function fxSpec(id) { return lightDefs?.effects.find((e) => e.id === id); }
+
+function renderLighting() {
+  const l = lcfg(), defs = lightDefs;
+  if (!defs) { $('#view-lighting').innerHTML = '<div class="sec"><h3>Lighting</h3></div><div class="sub">Lighting needs the FanDeck service 0.5 or newer.</div>'; return; }
+  const sc = scene();
+  const groups = {};
+  for (const e of defs.effects) (groups[e.group] ??= []).push(e);
+  const fxOptions = (sel) => Object.entries(groups).map(([g, es]) => `<optgroup label="${esc(g)}">${es.map((e) =>
+    `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</optgroup>`).join('');
+  const port = (z) => `<div class="card port" data-zone="${z.id}">
+      <div class="card-head">${LIGHT_ICON}<span class="nm">${esc(zoneName(z))}</span>
+        <button class="icon-btn" data-lact="zone-rename" title="Rename this port">${ICON.pencil}</button></div>
+      <div class="sub">${esc(z.defaultName)} · ${esc(z.kind)}</div>
+      <div class="strip" data-strip="${z.id}">${'<i></i>'.repeat(zoneLeds(z))}</div>
+      <div class="port-row">${z.resizable
+        ? `<label>LEDs <input type="number" min="1" max="${z.maxLeds}" value="${zoneLeds(z)}" data-lzone="ledCount"></label>`
+        : `<span class="sub">${z.defaultLeds} LED${z.defaultLeds === 1 ? '' : 's'}</span>`}
+        <label class="chk"><input type="checkbox" data-lzone="reverse" ${zoneCfg(z.id).reverse ? 'checked' : ''}>Reverse</label></div>
+    </div>`;
+  const effect = (e, i) => {
+    const sp = fxSpec(e.effect) ?? { colors: 0, options: [] };
+    const colors = sp.colors > 0 ? `<div class="fx-colors">${(e.colors ?? []).map((c, k) =>
+        `<span class="sw-col"><input type="color" value="${esc(c)}" data-lfx="color" data-k="${k}">${(e.colors.length > 1) ? `<button data-lact="color-del" data-k="${k}" title="Remove colour">×</button>` : ''}</span>`).join('')}
+        <button class="btn sm" data-lact="color-add" title="Add colour">${ICON.plus}</button>
+        <label class="chk"><input type="checkbox" data-lfx="randomColors" ${e.randomColors ? 'checked' : ''}>Random</label></div>` : '';
+    const opts = (sp.options ?? []).map((o) => {
+      const v = e.options?.[o.key] ?? o.default;
+      return o.min === 0 && o.max === 1
+        ? `<label class="chk"><input type="checkbox" data-lopt="${o.key}" ${v >= 0.5 ? 'checked' : ''}>${esc(o.label)}</label>`
+        : `<div class="field"><label>${esc(o.label)}</label><input type="range" min="${o.min}" max="${o.max}" step="${o.step}" value="${v}" data-lopt="${o.key}"><span class="pct rng">${v}</span></div>`;
+    }).join('');
+    return `<div class="card fx ${e.enabled ? 'on' : ''}" data-fx="${i}">
+      <div class="card-head"><select data-lfx="effect">${fxOptions(e.effect)}</select>
+        <label class="sw" title="Run this effect"><input type="checkbox" data-lfx="enabled" ${e.enabled ? 'checked' : ''}><span></span></label>
+        <button class="icon-btn danger" data-lact="fx-del" title="Remove effect">${ICON.trash}</button></div>
+      ${sp.hint ? `<div class="sub">${esc(sp.hint)}</div>` : ''}
+      <div class="drives"><span class="lbl">On</span>${defs.zones.map((z) =>
+        `<button class="fchip ${e.zones.includes(z.id) ? 'on' : ''}" data-lact="fx-zone" data-v="${z.id}">${esc(zoneName(z))}</button>`).join('')}</div>
+      <div class="field"><label>Speed</label><input type="range" min="1" max="100" value="${e.speed}" data-lfx="speed"><span class="pct rng">${fmt(e.speed)}</span></div>
+      <div class="field"><label>Bright</label><input type="range" min="0" max="100" value="${e.brightness}" data-lfx="brightness"><span class="pct rng">${fmt(e.brightness)}%</span></div>
+      ${colors}${opts}
+    </div>`;
+  };
+  $('#view-lighting').innerHTML = `
+    <div class="sec"><h3>Lighting</h3><span class="count" data-l="light-status">MSI Mystic Light</span><span class="sp"></span>
+      ${defs.openRgbFound ? '<button class="btn" data-lact="import" title="Bring in your OpenRGB Effects-plugin profiles and LED counts">Import from OpenRGB</button>' : ''}
+      <label class="sw" title="FanDeck drives the RGB"><input type="checkbox" data-lset="enabled" ${l.enabled ? 'checked' : ''}><span></span></label></div>
+    <div class="light-bar">
+      <span class="pb-label">Scene</span>
+      <select data-lset="scene">${l.scenes.map((s) => `<option value="${s.id}" ${s.id === sc?.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+      <button class="icon-btn" data-lact="scene-rename" title="Rename scene">${ICON.pencil}</button>
+      <button class="icon-btn" data-lact="scene-dup" title="Duplicate scene">${ICON.dup}</button>
+      <button class="icon-btn" data-lact="scene-new" title="New scene">${ICON.plus}</button>
+      <button class="icon-btn danger" data-lact="scene-del" title="Delete scene" ${l.scenes.length < 2 ? 'disabled' : ''}>${ICON.trash}</button>
+      <span class="sp"></span>
+      <div class="field" style="width:260px"><label>Brightness</label><input type="range" min="0" max="100" value="${l.brightness}" data-lset="brightness"><span class="pct rng">${fmt(l.brightness)}%</span></div>
+    </div>
+    <div class="light-warn" data-l="light-warn"></div>
+    <h4 class="light-h">Ports</h4>
+    <div class="grid ports">${defs.zones.map(port).join('')}</div>
+    <h4 class="light-h">Effects in “${esc(sc?.name ?? '')}”</h4>
+    <div class="grid wide">${(sc?.effects ?? []).map(effect).join('')}
+      <button class="add-tile" data-lact="fx-add">${ICON.plus}<span>Add effect</span></button></div>
+    ${defs.notAvailable?.length ? `<div class="sub" style="margin-top:12px">Not available here (they need your screen, audio or GPU shaders, which a background service can't use): ${defs.notAvailable.map(esc).join(', ')}.</div>` : ''}`;
+}
+
+function updateLighting() {
+  const L = live?.lighting; if (!L) return;
+  const st = $('[data-l=light-status]');
+  if (st) st.textContent = !lcfg().enabled ? 'off: the lights keep whatever they last showed'
+    : L.connected ? `running · ${fmt(L.fps, 0)} fps` : L.status;
+  const w = $('[data-l=light-warn]');
+  if (w) w.innerHTML = [
+    L.openRgbRunning ? 'OpenRGB is running and will fight FanDeck for the lights. Close it and take it out of startup.' : '',
+    env.conflicts?.some((c) => /mystic|ledkeeper/i.test(c)) ? 'MSI Mystic Light service is running: uninstall MSI Center so it can\'t change the lights back.' : '',
+  ].filter(Boolean).map((t) => `<div class="banner">${ICON.warn}<span>${t}</span></div>`).join('');
+  for (const [zid, cols] of Object.entries(L.frame ?? {})) {
+    const s = $(`[data-strip="${zid}"]`); if (!s) continue;
+    const cells = s.children;
+    for (let i = 0; i < cells.length; i++) cells[i].style.background = cols[i] ?? '#000';
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-lact]'); if (!b) return;
+  const l = lcfg(), sc = scene(), act = b.dataset.lact;
+  const fxEl = b.closest('[data-fx]'), fx = fxEl && sc.effects[+fxEl.dataset.fx];
+  const zEl = b.closest('[data-zone]');
+  switch (act) {
+    case 'import': return send({ cmd: 'importOpenRgb' });
+    case 'zone-rename': {
+      const z = lightDefs.zones.find((x) => x.id === zEl.dataset.zone);
+      return ask('Name this port', zoneName(z), (v) => { zoneCfg(z.id).name = v && v !== z.defaultName ? v : null; commit(); });
+    }
+    case 'scene-rename': return ask('Rename scene', sc.name, (v) => { sc.name = v; commit(); });
+    case 'scene-new': return ask('New scene', uniqueName('Scene', l.scenes.map((s) => s.name)), (v) => {
+      const s = { id: uid(), name: v, effects: [newEffect()] }; l.scenes.push(s); l.activeSceneId = s.id; commit();
+    });
+    case 'scene-dup': return ask('Duplicate scene', uniqueName(sc.name + ' copy', l.scenes.map((s) => s.name)), (v) => {
+      const s = structuredClone(sc); s.id = uid(); s.name = v; s.effects.forEach((x) => (x.id = uid()));
+      l.scenes.push(s); l.activeSceneId = s.id; commit();
+    });
+    case 'scene-del': return confirmBox('Delete scene', `Delete “${sc.name}”?`, 'Delete', () => {
+      l.scenes = l.scenes.filter((s) => s !== sc); l.activeSceneId = l.scenes[0]?.id; commit();
+    });
+    case 'fx-add': sc.effects.push(newEffect()); return commit();
+    case 'fx-del': sc.effects.splice(+fxEl.dataset.fx, 1); return commit();
+    case 'fx-zone': {
+      const z = b.dataset.v;
+      fx.zones = fx.zones.includes(z) ? fx.zones.filter((x) => x !== z) : [...fx.zones, z];
+      // A zone shows one effect: take it off the others in this scene.
+      if (fx.zones.includes(z)) for (const o of sc.effects) if (o !== fx) o.zones = o.zones.filter((x) => x !== z);
+      return commit();
+    }
+    case 'color-add': fx.colors = [...(fx.colors ?? []), fx.colors?.at(-1) ?? '#22c55e']; return commit();
+    case 'color-del': fx.colors.splice(+b.dataset.k, 1); return commit();
+  }
+});
+
+function newEffect(effect = 'RainbowWave') {
+  const sp = fxSpec(effect);
+  const base = ['#ff0000', '#00ff00', '#0000ff', '#ffaa00', '#ff00e6', '#00ffaa'];
+  return { id: uid(), effect, enabled: true, zones: [], speed: 50, brightness: 100, colors: base.slice(0, Math.max(sp?.colors ?? 0, 1)), randomColors: false, options: {} };
+}
+
+document.addEventListener('change', (e) => {
+  const el = e.target; if (!lightDefs || !el.closest('#view-lighting')) return;
+  const l = lcfg(), sc = scene();
+  const fxEl = el.closest('[data-fx]'), fx = fxEl && sc.effects[+fxEl.dataset.fx];
+  const zEl = el.closest('[data-zone]');
+  if (el.dataset.lset === 'enabled') { l.enabled = el.checked; return commit(); }
+  if (el.dataset.lset === 'scene') { l.activeSceneId = el.value; return commit(); }
+  if (el.dataset.lzone === 'ledCount') {
+    const z = lightDefs.zones.find((x) => x.id === zEl.dataset.zone);
+    zoneCfg(z.id).ledCount = Math.max(1, Math.min(z.maxLeds, Math.round(+el.value || 1))); return commit();
+  }
+  if (el.dataset.lzone === 'reverse') { zoneCfg(zEl.dataset.zone).reverse = el.checked; return commit({ render: false }); }
+  if (el.dataset.lfx === 'effect') {
+    const sp = fxSpec(el.value); fx.effect = el.value; fx.options = {};
+    while ((fx.colors?.length ?? 0) < (sp?.colors ?? 0)) fx.colors.push(newEffect(el.value).colors[fx.colors.length] ?? '#ffffff');
+    return commit();
+  }
+  if (el.dataset.lfx === 'enabled') { fx.enabled = el.checked; return commit(); }
+  if (el.dataset.lfx === 'randomColors') { fx.randomColors = el.checked; return commit({ render: false }); }
+  if (el.dataset.lopt && el.type === 'checkbox') { (fx.options ??= {})[el.dataset.lopt] = el.checked ? 1 : 0; return commit({ render: false }); }
+});
+document.addEventListener('input', (e) => {
+  const el = e.target; if (!lightDefs || !el.closest('#view-lighting')) return;
+  const l = lcfg(), sc = scene();
+  const fxEl = el.closest('[data-fx]'), fx = fxEl && sc.effects[+fxEl.dataset.fx];
+  const label = (txt) => { const n = el.nextElementSibling; if (n?.classList.contains('rng')) n.textContent = txt; };
+  if (el.dataset.lset === 'brightness') { l.brightness = +el.value; label(el.value + '%'); return commit({ render: false }); }
+  if (el.dataset.lfx === 'speed') { fx.speed = +el.value; label(el.value); return commit({ render: false }); }
+  if (el.dataset.lfx === 'brightness') { fx.brightness = +el.value; label(el.value + '%'); return commit({ render: false }); }
+  if (el.dataset.lfx === 'color') { fx.colors[+el.dataset.k] = el.value; return commit({ render: false }); }
+  if (el.dataset.lopt && el.type === 'range') { (fx.options ??= {})[el.dataset.lopt] = +el.value; label(el.value); return commit({ render: false }); }
+});
