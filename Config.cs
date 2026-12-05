@@ -29,6 +29,10 @@ public class Curve
     // Mix
     public MixFunction Function { get; set; } = MixFunction.Max;
     public List<string> Inputs { get; set; } = new();
+    /// <summary>Mix output is scaled by this (%), e.g. 60 = run at 60% of the inputs. Lets one group of fans follow another at a ratio.</summary>
+    public float Ratio { get; set; } = 100;
+    /// <summary>Mix output never drops below this (%), so a scaled-down fan doesn't stall.</summary>
+    public float MinPercent { get; set; } = 0;
 
     public static string NewId() => Guid.NewGuid().ToString("N")[..8];
 

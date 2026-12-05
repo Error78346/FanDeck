@@ -140,19 +140,64 @@ function fanIcon(f) {
 }
 const fanMeta = (f) => ({ role: 'None', count: 1, note: null, ...(cfg.fanMeta?.[f.id] ?? {}) });
 
+// Fan counts by role, plus a rough airflow estimate: fans × current duty (same-size fans assumed).
+function airflowState() {
+  let intake = 0, exhaust = 0, inFlow = 0, outFlow = 0, hasLive = false;
+  for (const f of hw.fans.filter((f) => !(cfg.hiddenFans ?? []).includes(f.id))) {
+    const m = fanMeta(f), d = fanLive(f.id).duty;
+    if (d != null) hasLive = true;
+    const flow = m.count * (d ?? 100) / 100;
+    if (m.role === 'Intake') { intake += m.count; inFlow += flow; }
+    if (m.role === 'Exhaust') { exhaust += m.count; outFlow += flow; }
+  }
+  return { intake, exhaust, inFlow, outFlow, hasLive };
+}
+function airflowVerdict(s) {
+  const r = s.outFlow ? s.inFlow / s.outFlow : Infinity;
+  const [label, hint] = r > 1.05 ? ['Positive pressure', 'more air in than out: less dust through gaps']
+    : r < 0.95 ? ['Negative pressure', 'more air out than in: dust gets pulled in through gaps']
+    : ['Balanced', 'about as much air in as out'];
+  return { label, hint: s.hasLive ? `${hint} (fans × current speed: ${fmt(s.inFlow * 100)} in / ${fmt(s.outFlow * 100)} out)` : `${hint} (by fan count)` };
+}
 function airflowStrip() {
-  const live = hw.fans.filter((f) => !(cfg.hiddenFans ?? []).includes(f.id));
-  let intake = 0, exhaust = 0;
-  for (const f of live) { const m = fanMeta(f); if (m.role === 'Intake') intake += m.count; if (m.role === 'Exhaust') exhaust += m.count; }
-  if (!intake && !exhaust)
+  const s = airflowState();
+  if (!s.intake && !s.exhaust)
     return `<div class="airflow empty">${ICON.fan}<span>Tag your fans as <b>intake</b> or <b>exhaust</b> with the pencil button to see your case airflow here.</span></div>`;
-  const [label, hint] = intake > exhaust ? ['Positive pressure', 'more air in than out: less dust through gaps']
-    : intake < exhaust ? ['Negative pressure', 'more air out than in: dust gets pulled in through gaps']
-    : ['Balanced', 'same number of fans in and out'];
+  const v = airflowVerdict(s);
   return `<div class="airflow">
-    <span class="role intake">${ROLES.Intake.icon}${intake} intake</span>
-    <span class="role exhaust">${ROLES.Exhaust.icon}${exhaust} exhaust</span>
-    <span class="af-label">${label}</span><span class="sub">${hint} (by fan count)</span></div>`;
+    <span class="role intake">${ROLES.Intake.icon}${s.intake} intake</span>
+    <span class="role exhaust">${ROLES.Exhaust.icon}${s.exhaust} exhaust</span>
+    <span class="af-label" data-l="af-label">${v.label}</span><span class="sub" data-l="af-hint">${v.hint}</span></div>`;
+}
+
+// Intake/exhaust fan counts on the fans a set of curves drive in the active profile.
+function rolesOn(curveIds) {
+  const r = { Intake: 0, Exhaust: 0 };
+  for (const f of hw.fans) {
+    const a = profile().controls[f.id];
+    if (!a?.enabled || !curveIds.includes(a.curveId)) continue;
+    const m = fanMeta(f); if (m.role in r) r[m.role] += m.count;
+  }
+  return r;
+}
+// Suggest a Mix ratio from the fans on each side: "exhaust follows intake" or the reverse.
+function ratioHint(c) {
+  const out = rolesOn([c.id]), inp = rolesOn(c.inputs);
+  const r5 = (x) => Math.round(x * 20) * 5;
+  let txt, pick;
+  if (out.Exhaust && inp.Intake) {
+    const bal = inp.Intake / out.Exhaust;
+    pick = r5(bal * 0.9);
+    txt = `${inp.Intake} intake → ${out.Exhaust} exhaust: equal airflow at <b>${Math.round(bal * 100)}%</b>. A bit lower keeps slight positive pressure (less dust).`;
+  } else if (out.Intake && inp.Exhaust) {
+    const bal = inp.Exhaust / out.Intake;
+    pick = r5(bal * 1.1);
+    txt = `${inp.Exhaust} exhaust → ${out.Intake} intake: equal airflow at <b>${Math.round(bal * 100)}%</b>. A bit higher keeps slight positive pressure (less dust).`;
+  } else {
+    return `<div class="ratio-hint sub">Tip: tick the curve your intake fans use, then assign this curve to your exhaust fans to get a suggested ratio.</div>`;
+  }
+  return `<div class="ratio-hint"><span>${txt}</span>
+    ${(c.ratio ?? 100) !== pick ? `<button class="btn" data-act="ratio-set" data-v="${pick}">Use ${pick}%</button>` : '<span class="ok">✓ using the suggestion</span>'}</div>`;
 }
 
 function editFan(f) {
@@ -245,7 +290,10 @@ function renderCurves() {
     } else {
       const others = p.curves.filter((o) => o.id !== c.id);
       body = `<div class="field"><label>Use</label><div class="seg" style="flex:1">${['Max', 'Average', 'Min'].map((f) => `<button data-act="mixfn" data-v="${f}" class="${c.function === f ? 'on' : ''}">${f}</button>`).join('')}</div></div>
-        <div class="mix-list">${others.length ? others.map((o) => `<label class="chk"><input type="checkbox" data-act="mixin" data-v="${o.id}" ${c.inputs.includes(o.id) ? 'checked' : ''}>${esc(o.name)}</label>`).join('') : '<span class="sub">Make another curve to mix.</span>'}</div>`;
+        <div class="mix-list">${others.length ? others.map((o) => `<label class="chk"><input type="checkbox" data-act="mixin" data-v="${o.id}" ${c.inputs.includes(o.id) ? 'checked' : ''}>${esc(o.name)}</label>`).join('') : '<span class="sub">Make another curve to mix.</span>'}</div>
+        <div class="field" title="Run at this share of the mixed inputs: 60% means 60% of whatever the inputs say"><label>Ratio</label><input type="range" min="10" max="200" step="5" value="${c.ratio ?? 100}" data-act="ratio"><span class="pct rng">${fmt(c.ratio ?? 100)}%</span></div>
+        <div class="field" title="Never go below this, so slowed-down fans don't stall"><label>At least</label><input type="range" min="0" max="60" step="5" value="${c.minPercent ?? 0}" data-act="minpct"><span class="pct rng">${fmt(c.minPercent ?? 0)}%</span></div>
+        ${ratioHint(c)}`;
     }
     return `<div class="card curve ${used.length ? 'on' : ''}" data-curve="${c.id}">
       <div class="card-head">${ICON[c.type.toLowerCase()]}${nameBlock('curve', c.id, c.name)}
@@ -335,6 +383,9 @@ function updateLive() {
       ic.style.setProperty('--spin', spin + 's'); ic.style.setProperty('--play', spin ? 'running' : 'paused');
     }
   });
+
+  const afl = $('[data-l=af-label]');
+  if (afl) { const v = airflowVerdict(airflowState()); afl.textContent = v.label; $('[data-l=af-hint]').textContent = v.hint; }
 
   document.querySelectorAll('[data-curve]').forEach((el) => {
     const v = live.curves[el.dataset.curve];
@@ -480,6 +531,7 @@ document.addEventListener('click', (e) => {
     });
     case 'ctype': c.type = btn.dataset.v; return commit();
     case 'mixfn': c.function = btn.dataset.v; return commit();
+    case 'ratio-set': c.ratio = +btn.dataset.v; if (!c.minPercent) c.minPercent = 25; return commit();
     case 'curve-new': {
       const n = defaultCurve(uniqueName('Curve', profile().curves.map((x) => x.name)));
       profile().curves.push(n); renaming = 'curve:' + n.id; return commit();
@@ -522,14 +574,16 @@ document.addEventListener('change', (e) => {
     case 'source': c.sourceId = el.value; return commit();
     case 'mixin': c.inputs = el.checked ? [...c.inputs, el.dataset.v] : c.inputs.filter((i) => i !== el.dataset.v); return commit({ render: false });
     case 'flat': return commit({ render: false });
+    case 'ratio': case 'minpct': return commit(); // re-render so the suggestion updates
     case 'startup': return send({ cmd: 'startup', on: el.checked });
     case 'hide-unconn': cfg.hideUnconnected = el.checked; return commit();
   }
 });
 document.addEventListener('input', (e) => {
-  if (e.target.dataset.act !== 'flat') return;
+  const key = { flat: 'flatPercent', ratio: 'ratio', minpct: 'minPercent' }[e.target.dataset.act];
+  if (!key) return;
   const c = curveById(e.target.closest('[data-curve]').dataset.curve);
-  c.flatPercent = +e.target.value; e.target.nextElementSibling.textContent = c.flatPercent + '%';
+  c[key] = +e.target.value; e.target.nextElementSibling.textContent = c[key] + '%';
   commit({ render: false });
 });
 
@@ -620,7 +674,9 @@ if (!host) {
     mk('Balanced', [[35, 30], [55, 45], [68, 65], [78, 85], [85, 100]], [[35, 35], [60, 45], [75, 70], [85, 100]]),
     mk('Performance', [[30, 45], [50, 60], [65, 85], [75, 100]], [[30, 50], [55, 65], [70, 90], [78, 100]]),
   ];
-  mock = { cfg: { version: 2, profiles, activeProfileId: profiles[1].id, fanNames: {}, fanMeta: {}, hiddenFans: [], hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
+  mock = { cfg: { version: 2, profiles, activeProfileId: profiles[1].id, fanNames: {}, fanMeta: {
+    [`${sio}/control/2`]: { role: 'Exhaust', count: 2, note: '2x top fans' }, [`${sio}/control/3`]: { role: 'Exhaust', count: 1, note: null },
+    [`${sio}/control/4`]: { role: 'Intake', count: 2, note: '2x bottom fans' } }, hiddenFans: [], hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
   onHost({ type: 'init', config: mock.cfg,
     hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps },
     env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' } });
@@ -631,7 +687,7 @@ if (!host) {
     const p = mock.cfg.profiles.find((x) => x.id === mock.cfg.activeProfileId);
     const cv = {};
     for (const c of p.curves) cv[c.id] = c.type === 'Flat' ? c.flatPercent : c.type === 'Graph' ? (tv[c.sourceId] ? interp(c, tv[c.sourceId]) : null) : null;
-    for (const c of p.curves) if (c.type === 'Mix') { const xs = c.inputs.map((i) => cv[i]).filter((x) => x != null); cv[c.id] = xs.length ? (c.function === 'Min' ? Math.min(...xs) : c.function === 'Average' ? xs.reduce((a, b) => a + b) / xs.length : Math.max(...xs)) : null; }
+    for (const c of p.curves) if (c.type === 'Mix') { const xs = c.inputs.map((i) => cv[i]).filter((x) => x != null); const m = xs.length ? (c.function === 'Min' ? Math.min(...xs) : c.function === 'Average' ? xs.reduce((a, b) => a + b) / xs.length : Math.max(...xs)) : null; cv[c.id] = m == null ? null : Math.min(100, Math.max(m * (c.ratio ?? 100) / 100, c.minPercent ?? 0)); }
     const lf = {};
     fans.forEach((f, i) => {
       const a = p.controls[f.id]; const managed = !!(a?.enabled && a.curveId);

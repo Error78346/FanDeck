@@ -125,12 +125,14 @@ public sealed class HardwareService : IDisposable
                     var vals = c.Inputs.Select(i => Evaluate(p, i, visiting)).ToList();
                     if (vals.Count == 0 || vals.Any(v => v == null)) return null;
                     var xs = vals.Select(v => v!.Value);
-                    return c.Function switch
+                    float mixed = c.Function switch
                     {
                         MixFunction.Min => xs.Min(),
                         MixFunction.Average => xs.Average(),
                         _ => xs.Max(),
                     };
+                    float scaled = mixed * Math.Clamp(c.Ratio, 0, 400) / 100f;
+                    return Math.Clamp(Math.Max(scaled, c.MinPercent), 0, 100);
             }
         }
         finally { visiting.Remove(c.Id); }

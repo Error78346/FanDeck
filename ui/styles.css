@@ -157,6 +157,10 @@ input[type=range] { flex: 1; accent-color: var(--accent); }
 .graph .tip { fill: #fff; stroke: none; font-size: 10px; }
 .graph .tip-bg { fill: #000c; stroke: none; }
 .mix-list { display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow: auto; padding: 6px 8px; background: #1f1f1f; border: 1px solid #343434; border-radius: 4px; }
+.pct.rng { width: 40px; text-align: right; }
+.ratio-hint { font-size: 12px; line-height: 1.45; padding: 7px 9px; background: #1f2a22; border: 1px solid #2c4a35; border-radius: 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.ratio-hint.sub { background: none; border-color: #343434; }
+.ratio-hint b { color: var(--accent-hi); }
 .chk { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .chk input { accent-color: var(--accent); }
 .used { color: var(--muted); font-size: 11.5px; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
