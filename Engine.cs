@@ -91,7 +91,7 @@ public sealed class Engine : IDisposable
             superIo = _hw.SuperIoName,
             cpuTempId = _hw.CpuTemp?.Id,
             fans = _hw.Fans.Select(f => new { id = f.Id, defaultName = f.DefaultName, isGpu = f.IsGpu, hasRpm = f.Rpm != null }),
-            temps = _hw.Temps.Select(t => new { id = t.Id, label = t.Label, name = t.Sensor.Name, group = t.Group }),
+            temps = _hw.Temps.Select(t => new { id = t.Id, label = t.Label, name = t.Sensor.Name, group = t.Group, device = t.Sensor.Hardware.Identifier.ToString() }),
         },
         env = new
         {

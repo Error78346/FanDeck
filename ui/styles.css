@@ -167,6 +167,13 @@ input[type=range] { flex: 1; accent-color: var(--accent); }
 
 /* ---------- sensors ---------- */
 .sensor-group { margin-bottom: 18px; }
+.sensor-group h4 { display: flex; align-items: center; gap: 8px; }
+.sensor-group h4 .dev-name { color: var(--text); font-size: 13px; }
+.sensor-group h4 .dev-model { color: var(--muted); font-weight: 400; }
+.sensor-group h4 .icon-btn { width: 22px; height: 22px; }
+.srow.limit { color: var(--muted); font-weight: 400; }
+.srow.limit .val { color: var(--muted); }
+.srow.limit .sub { font-size: 11px; }
 .sensor-group h4 { margin: 0 0 6px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
 .srow { display: grid; grid-template-columns: 1fr 70px 200px; align-items: center; gap: 12px; padding: 6px 10px; border-left: 3px solid transparent; }
 .srow:nth-child(odd) { background: #232323; }

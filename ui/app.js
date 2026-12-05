@@ -313,20 +313,41 @@ function renderCurves() {
       <button class="add-tile" data-act="curve-new">${ICON.plus}<span>New curve</span></button></div>`;
 }
 
+// Drives report their own throttle/shutdown thresholds as "temperatures"; they're fixed limits, not readings.
+const isLimit = (t) => /\b(warning|critical)\b.*temp|temp.*\blimit\b/i.test(t.name);
+
 function sourceOptions(sel) {
-  const groups = {};
-  for (const t of hw.temps) (groups[t.group] ??= []).push(t);
   return (sel && !tempById(sel) ? `<option value="${esc(sel)}" selected>Missing sensor</option>` : '') +
-    Object.entries(groups).map(([g, ts]) => `<optgroup label="${esc(g)}">${ts.map((t) =>
+    tempGroups(hw.temps.filter((t) => !isLimit(t) || t.id === sel)).map((g) => `<optgroup label="${esc(g.title)} · ${esc(g.model)}">${g.temps.map((t) =>
       `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>`).join('');
 }
 
+// What a sensor device is, in plain words, from its hardware id (/amdcpu/0, /nvme/1, /hdd/2, ...).
+function deviceKind(dev) {
+  const k = (dev ?? '').split('/')[1] ?? '';
+  if (/cpu/.test(k)) return 'Processor';
+  if (/^gpu/.test(k)) return 'Graphics card';
+  if (k === 'lpc' || k === 'motherboard') return 'Motherboard';
+  if (k === 'nvme') return 'SSD (NVMe)';
+  if (k === 'hdd' || k === 'ssd') return 'Drive';
+  if (/ram|memory/.test(k)) return 'Memory';
+  return 'Device';
+}
+const deviceKey = (t) => t.device ?? t.group;
+const deviceName = (t) => cfg.deviceNames?.[deviceKey(t)] || deviceKind(t.device);
+function tempGroups(list = hw.temps) {
+  const groups = new Map();
+  for (const t of list) { const k = deviceKey(t); if (!groups.has(k)) groups.set(k, { key: k, title: deviceName(t), model: t.group, temps: [] }); groups.get(k).temps.push(t); }
+  return [...groups.values()];
+}
+
 function renderSensors() {
-  const groups = {};
-  for (const t of hw.temps) (groups[t.group] ??= []).push(t);
   $('#view-sensors').innerHTML = `<div class="sec"><h3>Temperatures</h3><span class="count">pick any of these as a curve's sensor</span></div>` +
-    Object.entries(groups).map(([g, ts]) => `<div class="sensor-group"><h4>${esc(g)}</h4>${ts.map((t) =>
-      `<div class="srow ${t.id === hw.cpuTempId ? 'cpu' : ''}" data-temp="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('');
+    tempGroups().map((g) => `<div class="sensor-group"><h4><span class="dev-name">${esc(g.title)}</span><span class="dev-model">${esc(g.model)}</span>
+      <button class="icon-btn" data-act="device-rename" data-v="${esc(g.key)}" title="Name this device">${ICON.pencil}</button></h4>${g.temps.map((t) =>
+      isLimit(t)
+        ? `<div class="srow limit" data-temp="${esc(t.id)}" title="The drive's own threshold, not a reading: it throttles (warning) or shuts down (critical) at this temperature"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><span class="sub">drive limit</span></div>`
+        : `<div class="srow ${t.id === hw.cpuTempId ? 'cpu' : ''}" data-temp="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('');
 }
 
 function renderSettings() {
@@ -397,6 +418,7 @@ function updateLive() {
   document.querySelectorAll('[data-temp]').forEach((el) => {
     const v = live.temps[el.dataset.temp];
     el.querySelector('[data-l=t]').textContent = v ? fmt(v, 1) + ' °C' : '—';
+    if (el.classList.contains('limit')) return;
     el.querySelector('.bar > i').style.width = Math.max(0, Math.min(100, ((v ?? 0) - 20) / 80 * 100)) + '%';
     el.classList.toggle('hot', v >= 80);
   });
@@ -531,6 +553,14 @@ document.addEventListener('click', (e) => {
     });
     case 'ctype': c.type = btn.dataset.v; return commit();
     case 'mixfn': c.function = btn.dataset.v; return commit();
+    case 'device-rename': {
+      const key = btn.dataset.v, t = hw.temps.find((x) => deviceKey(x) === key);
+      return ask('Name this device', deviceName(t), (v) => {
+        cfg.deviceNames ??= {};
+        if (!v || v === deviceKind(t.device)) delete cfg.deviceNames[key]; else cfg.deviceNames[key] = v;
+        commit();
+      });
+    }
     case 'ratio-set': c.ratio = +btn.dataset.v; if (!c.minPercent) c.minPercent = 25; return commit();
     case 'curve-new': {
       const n = defaultCurve(uniqueName('Curve', profile().curves.map((x) => x.name)));
@@ -660,7 +690,7 @@ if (!host) {
     [`${sio}/temperature/0`, 'CPU', 'Nuvoton NCT6687D'], [`${sio}/temperature/1`, 'System', 'Nuvoton NCT6687D'],
     [`${sio}/temperature/2`, 'VRM MOS', 'Nuvoton NCT6687D'], [`${sio}/temperature/3`, 'PCH', 'Nuvoton NCT6687D'],
     ['/gpu-amd/0/temperature/0', 'GPU Core', 'Radeon RX 580 Series'],
-  ].map(([id, name, group]) => ({ id, name, group, label: `${group} › ${name}` }));
+  ].map(([id, name, group]) => ({ id, name, group, label: `${group} › ${name}`, device: id.split('/temperature')[0] }));
   const cpuId = temps[0].id;
   const mk = (name, a, b) => {
     const cc = { id: uid(), name: 'CPU', type: 'Graph', sourceId: cpuId, points: a.map(([t, p]) => ({ temp: t, percent: p })), flatPercent: 50, function: 'Max', inputs: [] };

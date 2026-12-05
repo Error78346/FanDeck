@@ -29,7 +29,10 @@ static class Theme
 /// </summary>
 public class MainForm : Form
 {
-    readonly WebView2 _web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Bg };
+    WebView2 _web = NewWeb();
+    static WebView2 NewWeb() => new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Bg };
+    int _webRestarts;
+    DateTime _webRestartWindow = DateTime.UtcNow;
     readonly NotifyIcon _tray = new();
     readonly ContextMenuStrip _menu = new();
     readonly bool _startHidden;
@@ -92,7 +95,7 @@ public class MainForm : Form
 
     // --- web page --------------------------------------------------------------
 
-    async Task InitWebAsync()
+    async Task InitWebAsync(int attempt = 0)
     {
         try
         {
@@ -106,12 +109,44 @@ public class MainForm : Form
             s.IsStatusBarEnabled = false;
             s.IsZoomControlEnabled = false;
             _web.CoreWebView2.WebMessageReceived += (_, e) => OnPageMessage(e.WebMessageAsJson);
+            _web.CoreWebView2.ProcessFailed += OnWebProcessFailed;
             _web.CoreWebView2.NavigateToString(LoadUi());
         }
         catch (Exception ex)
         {
-            MessageBox.Show("FanDeck needs the Microsoft Edge WebView2 Runtime.\n\n" + ex.Message, "FanDeck");
+            // Right after an install the previous instance's browser may still be letting go of
+            // the profile folder; give it a moment before giving up.
+            if (attempt < 4) { await Task.Delay(1500 * (attempt + 1)); RecreateWeb(attempt + 1); return; }
+            MessageBox.Show("FanDeck couldn't start its window (Microsoft Edge WebView2).\n\n" + ex.Message, "FanDeck");
         }
+    }
+
+    /// <summary>The page or the whole browser died (seen right after reinstalls): bring it back instead of staying blank.</summary>
+    void OnWebProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        BeginInvoke(() =>
+        {
+            if (DateTime.UtcNow - _webRestartWindow > TimeSpan.FromMinutes(1)) { _webRestartWindow = DateTime.UtcNow; _webRestarts = 0; }
+            if (++_webRestarts > 5) return; // something is badly wrong; don't spin
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited ||
+                e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            {
+                _webReady = false;
+                try { _web.CoreWebView2.NavigateToString(LoadUi()); return; } catch { }
+            }
+            RecreateWeb(0);
+        });
+    }
+
+    void RecreateWeb(int attempt)
+    {
+        _webReady = false;
+        var old = _web;
+        _web = NewWeb();
+        Controls.Add(_web);
+        Controls.Remove(old);
+        try { old.Dispose(); } catch { }
+        _ = InitWebAsync(attempt);
     }
 
     static string Res(string name)

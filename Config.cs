@@ -104,6 +104,8 @@ public class AppConfig
     public Dictionary<string, FanMeta> FanMeta { get; set; } = new();
     /// <summary>Headers the user hid, e.g. chip channels the board doesn't actually wire up.</summary>
     public List<string> HiddenFans { get; set; } = new();
+    /// <summary>User's names for sensor devices (keyed by hardware id, e.g. /nvme/0), e.g. "Games SSD".</summary>
+    public Dictionary<string, string> DeviceNames { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>
     public float PanicTemp { get; set; } = 90;
     public float RampDownPerSec { get; set; } = 3;
