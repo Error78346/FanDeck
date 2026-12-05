@@ -36,7 +36,7 @@ public class MainForm : Form
     readonly NotifyIcon _tray = new();
     readonly ContextMenuStrip _menu = new();
     readonly bool _startHidden;
-    bool _exiting, _webReady;
+    bool _exiting, _webReady, _updateChecked;
 
     NamedPipeClientStream? _pipe;
     /// <summary>Outgoing queue for the current connection; null while disconnected.</summary>
@@ -171,6 +171,7 @@ public class MainForm : Form
         {
             case "ready":
                 _webReady = true;
+                if (!_updateChecked) { _updateChecked = true; _ = CheckUpdate(true); }
                 if (_out != null) SendToService(json); else PostOffline();
                 break;
             case "startup":
@@ -185,10 +186,57 @@ public class MainForm : Form
             case "startService":
                 StartServiceElevated();
                 break;
+            case "checkUpdate":
+                _ = CheckUpdate((bool?)m!["silent"] ?? false);
+                break;
+            case "installUpdate":
+                _ = InstallUpdate();
+                break;
+            case "skipUpdate":
+                if (_update != null) Updater.SkippedVersion = _update.Version;
+                break;
+            case "openRelease":
+                if (_update != null) Process.Start(new ProcessStartInfo(_update.PageUrl) { UseShellExecute = true });
+                break;
             default:
                 SendToService(json);
                 break;
         }
+    }
+
+    Updater.Release? _update;
+
+    void PostUpdate(string state, string? error = null, double progress = 0)
+    {
+        var o = new JsonObject { ["type"] = "update", ["state"] = state, ["current"] = Updater.Current };
+        if (_update != null) { o["version"] = _update.Version; o["notes"] = _update.Notes; o["hasInstaller"] = _update.AssetUrl != null; }
+        if (error != null) o["error"] = error;
+        if (state == "downloading") o["progress"] = progress;
+        PostToPage(o.ToJsonString());
+    }
+
+    async Task CheckUpdate(bool silent)
+    {
+        try
+        {
+            var rel = await Updater.CheckAsync();
+            if (rel != null && silent && Updater.SkippedVersion == rel.Version) rel = null;
+            _update = rel;
+            PostUpdate(rel == null ? "none" : "available");
+        }
+        catch (Exception ex) { if (!silent) PostUpdate("error", ex.Message); }
+    }
+
+    async Task InstallUpdate()
+    {
+        if (_update == null) return;
+        try
+        {
+            double last = -1;
+            await Updater.InstallAsync(_update, p => { if (p - last >= 0.02 || p >= 1) { last = p; BeginInvoke(() => PostUpdate("downloading", null, p)); } });
+            PostUpdate("installing");
+        }
+        catch (Exception ex) { PostUpdate("error", ex is Win32Exception { NativeErrorCode: 1223 } ? "Update cancelled (admin approval declined)." : ex.Message); }
     }
 
     void PostOffline()

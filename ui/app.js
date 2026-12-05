@@ -43,6 +43,7 @@ function commit({ render: r = true } = {}) {
   pushTimer = setTimeout(() => send({ cmd: 'setConfig', config: cfg }), 120);
   if (r) render();
 }
+let upd = null, updManual = false;
 function onHost(m) {
   switch (m.type) {
     case 'init': offline = null; cfg = m.config; hw = m.hw; env = m.env; render(); break;
@@ -54,6 +55,7 @@ function onHost(m) {
       break;
     }
     case 'startup': env.startup = m.on; if (view === 'settings') render(); break;
+    case 'update': upd = m; if (m.state === 'error') toast(m.error, true); if (m.state === 'none' && updManual) toast('FanDeck is up to date.'); updManual = m.state === 'checking'; render(); break;
     case 'error': toast(m.message, true); break;
   }
 }
@@ -113,6 +115,16 @@ function renderBanners() {
   if (!env.pawnIo) b.push(['err', 'PawnIO driver not installed, so FanDeck can\'t reach the motherboard fan chip. Install it with <b>winget install namazso.PawnIO</b> and restart FanDeck.']);
   else if (!hw.superIo) b.push(['err', 'No motherboard fan controller detected. If MSI Center is running, it may have been holding the chip: close it and restart FanDeck.']);
   if (env.conflicts?.length) b.push(['', `MSI software is running (${env.conflicts.map(esc).join(', ')}). It can fight FanDeck for the fans: uninstall MSI Center for reliable control.`]);
+  if (upd?.state === 'available' || upd?.state === 'downloading' || upd?.state === 'installing') {
+    const u = upd, busy = u.state !== 'available';
+    const msg = u.state === 'downloading' ? `Downloading FanDeck ${esc(u.version)}… ${Math.round((u.progress || 0) * 100)}%`
+      : u.state === 'installing' ? `Installing FanDeck ${esc(u.version)}… the window reopens when it's done.`
+      : `FanDeck <b>${esc(u.version)}</b> is available (you have ${esc(u.current)}).`;
+    b.push(['upd', msg + (busy ? '' : (u.hasInstaller
+      ? ' <button class="btn" data-act="upd-install">Install and restart</button>'
+      : ' <button class="btn" data-act="upd-open">Open release page</button>')
+      + ' <button class="btn" data-act="upd-skip">Skip this version</button>')]);
+  }
   $('#banners').innerHTML = b.map(([k, t]) => `<div class="banner ${k}">${ICON.warn}<span>${t}</span></div>`).join('');
 }
 
@@ -453,7 +465,7 @@ function renderSettings() {
         <div class="set-row"><span class="lbl">Fan controller</span><span class="${hw.superIo ? 'ok' : 'no'}">${esc(hw.superIo ?? 'not found')}</span></div>
         <div class="set-row"><span class="lbl">PawnIO driver</span><span class="${env.pawnIo ? 'ok' : 'no'}">${env.pawnIo ? 'installed' : 'missing'}</span></div>
         <div class="set-row"><span class="lbl">MSI Center</span><span class="${env.conflicts.length ? 'no' : 'ok'}">${env.conflicts.length ? 'running' : 'not running'}</span></div>
-        <div class="set-row"><span class="lbl">Version</span><span>${esc(env.version)}</span></div>
+        <div class="set-row"><span class="lbl">Version<span class="sub">${upd?.state === 'available' ? 'update ' + esc(upd.version) + ' available' : upd?.state === 'none' ? 'up to date' : 'checks GitHub releases at start'}</span></span><span>${esc(env.version)} <button class="btn" data-act="upd-check">Check for updates</button></span></div>
       </div>
     </div>`;
 }
@@ -698,6 +710,10 @@ document.addEventListener('click', (e) => {
     }
     case 'restore-bios': return confirmBox('Hand fans to the BIOS', 'Switch off FanDeck control for every fan in every profile?', 'All to BIOS', () => send({ cmd: 'restoreBios' }));
     case 'open-folder': return send({ cmd: 'openFolder' });
+    case 'upd-check': updManual = true; return send({ cmd: 'checkUpdate', silent: false });
+    case 'upd-install': return send({ cmd: 'installUpdate' });
+    case 'upd-open': return send({ cmd: 'openRelease' });
+    case 'upd-skip': upd = null; render(); return send({ cmd: 'skipUpdate' });
     case 'start-service': return send({ cmd: 'startService' });
   }
 });
@@ -803,6 +819,7 @@ function toast(text, err) {
 let mock = null;
 function mockHost(m) {
   if (m.cmd === 'setConfig') mock.cfg = m.config;
+  if (m.cmd === 'checkUpdate') setTimeout(() => onHost({ type: 'update', state: 'none', current: 'demo' }));
   if (m.cmd === 'startup') setTimeout(() => onHost({ type: 'startup', on: m.on }));
   if (m.cmd === 'restoreBios') { mock.cfg.profiles.forEach((p) => Object.values(p.controls).forEach((a) => (a.enabled = false))); onHost({ type: 'config', config: mock.cfg }); }
 }

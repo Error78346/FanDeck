@@ -277,3 +277,5 @@ body.is-offline #profilebar, body.is-offline #tabs { visibility: hidden; }
 .fchip:hover { color: var(--text); border-color: #666; }
 .fchip.on { background: #173d25; border-color: var(--accent); color: #fff; }
 .airflow .sp { flex: 1; }
+.banner.upd { background: #12303a; border-color: #1d5566; color: #d4f1fb; }
+.banner .btn { margin-left: 6px; }
