@@ -451,7 +451,8 @@ function renderSettings() {
     <div class="grid wide">
       ${autoCard()}
       <div class="card set-card"><h4>Safety</h4>
-        <div class="set-row"><span class="lbl">Full speed above<span class="sub">CPU temperature that forces every managed fan to 100%</span></span><input type="number" min="60" max="105" value="${cfg.panicTemp}" data-set="panicTemp"><span>°C</span></div>
+        <div class="set-row"><span class="lbl">Emergency temperature<span class="sub">CPU temperature that triggers the action below</span></span><input type="number" min="60" max="105" value="${cfg.panicTemp}" data-set="panicTemp"><span>°C</span></div>
+        <div class="set-row"><span class="lbl">At that temperature<span class="sub">switch to a profile (and turn Auto off) instead of running every fan at 100%</span></span><select data-act="panic-profile"><option value="">All managed fans to 100%</option>${cfg.profiles.map((p) => `<option value="${esc(p.id)}" ${cfg.panicProfileId === p.id ? 'selected' : ''}>Switch to ${esc(p.name)}</option>`).join('')}</select></div>
         <div class="set-row"><span class="lbl">Speed up rate<span class="sub">max % per second</span></span><input type="number" min="1" max="100" value="${cfg.rampUpPerSec}" data-set="rampUpPerSec"><span>%/s</span></div>
         <div class="set-row"><span class="lbl">Slow down rate<span class="sub">lower = calmer, no pulsing</span></span><input type="number" min="1" max="100" value="${cfg.rampDownPerSec}" data-set="rampDownPerSec"><span>%/s</span></div>
         <div class="set-row"><span class="lbl">Hand every fan back to the BIOS<span class="sub">switches off all controls in all profiles</span></span><button class="btn danger" data-act="restore-bios">All to BIOS</button></div>
@@ -478,7 +479,7 @@ function updateLive() {
   const cpu = live.cpu;
   $('#status').innerHTML = `<span>${esc(hw.board)}</span><span>${esc(hw.superIo ?? 'no fan controller')}</span>
     <span>CPU <b>${fmt(cpu, 1)} °C</b></span><span>Profile <b>${esc(profile().name)}</b></span><span class="sp"></span>
-    ${live.panic ? `<span class="panic">⚠ CPU above ${cfg.panicTemp} °C: all managed fans at 100%</span>` : ''}`;
+    ${live.panic ? `<span class="panic">⚠ CPU above ${cfg.panicTemp} °C: ${cfg.profiles.some((p) => p.id === cfg.panicProfileId) ? 'emergency profile ' + esc(cfg.profiles.find((p) => p.id === cfg.panicProfileId).name) : 'all managed fans at 100%'}</span>` : ''}`;
 
   document.querySelectorAll('[data-fan]').forEach((el) => {
     const l = fanLive(el.dataset.fan);
@@ -753,6 +754,7 @@ document.addEventListener('change', (e) => {
     case 'auto-enable': ensureAutoDefaults(); cfg.auto.enabled = el.checked; return commit();
     case 'startup': return send({ cmd: 'startup', on: el.checked });
     case 'hide-unconn': cfg.hideUnconnected = el.checked; return commit();
+    case 'panic-profile': cfg.panicProfileId = el.value || null; return commit({ render: false });
   }
 });
 document.addEventListener('input', (e) => {

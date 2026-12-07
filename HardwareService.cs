@@ -167,6 +167,8 @@ public sealed class HardwareService : IDisposable
         var profile = cfg.Active;
         var cpu = CpuTemp?.Sensor.Value;
         Panic = cpu >= cfg.PanicTemp;
+        // With an emergency profile set, the engine switches to it instead of forcing 100%.
+        bool force = Panic && !cfg.Profiles.Any(p => p.Id == cfg.PanicProfileId);
 
         CurveValues.Clear();
         foreach (var c in profile.Curves) CurveValues[c.Id] = Evaluate(profile, c.Id, new());
@@ -182,7 +184,7 @@ public sealed class HardwareService : IDisposable
 
             // Lost sensor → full speed; panic → full speed.
             float target = CurveValues.GetValueOrDefault(a.CurveId) ?? 100;
-            if (Panic) target = 100;
+            if (force) target = 100;
             target = Math.Clamp(target, 0, 100);
 
             // Ramp limiting so fans don't surge and pulse on short temp spikes.
@@ -190,7 +192,7 @@ public sealed class HardwareService : IDisposable
             float next = target > cur
                 ? Math.Min(target, cur + cfg.RampUpPerSec * dtSeconds)
                 : Math.Max(target, cur - cfg.RampDownPerSec * dtSeconds);
-            if (Panic) next = 100;
+            if (force) next = 100;
 
             fan.Control.Control.SetSoftware(next);
             fan.Applied = next;

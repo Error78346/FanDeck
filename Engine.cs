@@ -83,6 +83,7 @@ public sealed class Engine : IDisposable
                 AutoSwitchStep(dt);
                 try { _hw.Tick(_cfg, dt); }
                 catch (Exception ex) { Broadcast(new { type = "error", message = ex.Message }); }
+                PanicSwitchStep();
 
                 if (_dirty && --_saveCountdown <= 0) { TrySave(); }
                 if (DateTime.UtcNow - _conflictsAt > TimeSpan.FromSeconds(30))
@@ -96,6 +97,19 @@ public sealed class Engine : IDisposable
             if (live != null) BroadcastRaw(live);
         }
         finally { Volatile.Write(ref _ticking, 0); }
+    }
+
+    /// <summary>At the emergency temperature, switch to the emergency profile and turn Auto off so it stays there.</summary>
+    void PanicSwitchStep()
+    {
+        if (!_hw.Panic || _cfg.PanicProfileId is not string id || _cfg.Profiles.All(p => p.Id != id)) return;
+        if (_cfg.ActiveProfileId == id && _cfg.Auto is not { Enabled: true }) return;
+        _cfg.ActiveProfileId = id;
+        if (_cfg.Auto != null) _cfg.Auto.Enabled = false;
+        _autoCandidate = null; _autoHeld = 0;
+        MarkDirty();
+        Broadcast(new { type = "config", config = _cfg });
+        Broadcast(new { type = "toast", message = $"CPU reached {_cfg.PanicTemp:0} °C: switched to {_cfg.Active.Name}, Auto off." });
     }
 
     /// <summary>Pick the profile from current loads; switch once the change has held for the delay.</summary>

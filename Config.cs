@@ -175,6 +175,8 @@ public class AppConfig
     public LightingConfig Lighting { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>
     public float PanicTemp { get; set; } = 90;
+    /// <summary>Profile to switch to (and turn Auto off) at PanicTemp, instead of forcing every fan to 100%. Null = 100%.</summary>
+    public string? PanicProfileId { get; set; }
     public float RampDownPerSec { get; set; } = 3;
     public float RampUpPerSec { get; set; } = 15;
 
