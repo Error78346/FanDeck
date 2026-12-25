@@ -946,6 +946,7 @@ function fxSpec(id) { return lightDefs?.effects.find((e) => e.id === id); }
 // ---- per-LED painter (the "Paint" effect)
 var brush = '#ff0000';        // null = off
 var stroke = null;            // last pointer position while painting
+const MOTIONS = ['Still', 'Go in circles', 'Circles, other way', 'Swing back and forth', 'Fade in and out', 'Blink', 'Wave', 'Twinkle', 'Wipe on and off', 'Chase', 'Cycle through my colours'];
 const SWATCHES = ['#ff0000', '#ff8000', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#8000ff', '#ff00ff', '#ffffff'];
 
 function painter(e) {
@@ -956,7 +957,10 @@ function painter(e) {
     const c = e.paint?.[z.id]?.[k];
     return `<button class="led ${c ? 'lit' : ''}" data-led="${k}" style="${c ? `--led:${esc(c)}` : ''}" title="LED ${k + 1}">${k + 1}</button>`;
   }).join('');
-  return `<div class="paint-tools"><input type="color" value="${brush ?? '#000000'}" data-lfx="brush" title="Brush colour">
+  const motion = e.options?.motion ?? 0;
+  return `<div class="paint-move"><label>Movement <select data-lopt="motion">${MOTIONS.map((m, i) => `<option value="${i}" ${i === motion ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+      ${motion ? `<label title="For fans or rings chained on one port: each group of this many LEDs moves on its own">LEDs per ring <input type="number" min="0" max="240" value="${e.options?.ring ?? 0}" data-lopt="ring"></label><span class="sub">0 = whole port</span>` : ''}</div>
+    <div class="paint-tools"><input type="color" value="${brush ?? '#000000'}" data-lfx="brush" title="Brush colour">
       ${[...SWATCHES, ...used, null].map(swatch).join('')}</div>
     ${zones.length ? zones.map((z) => `<div class="paint-zone" data-zone="${z.id}">
         <div class="paint-head"><span>${esc(zoneName(z))}</span><span class="sp"></span>
@@ -1043,7 +1047,7 @@ function renderLighting() {
       ${sp.hint ? `<div class="sub">${esc(sp.hint)}</div>` : ''}
       <div class="drives"><span class="lbl">On</span>${defs.zones.map((z) =>
         `<button class="fchip ${e.zones.includes(z.id) ? 'on' : ''}" data-lact="fx-zone" data-v="${z.id}">${esc(zoneName(z))}</button>`).join('')}</div>
-      ${e.effect === 'Paint' ? '' : `<div class="field"><label>Speed</label><input type="range" min="1" max="100" value="${e.speed}" data-lfx="speed"><span class="pct rng">${fmt(e.speed)}</span></div>`}
+      ${e.effect === 'Paint' && !e.options?.motion ? '' : `<div class="field"><label>Speed</label><input type="range" min="1" max="100" value="${e.speed}" data-lfx="speed"><span class="pct rng">${fmt(e.speed)}</span></div>`}
       <div class="field"><label>Bright</label><input type="range" min="0" max="100" value="${e.brightness}" data-lfx="brightness"><span class="pct rng">${fmt(e.brightness)}%</span></div>
       ${colors}${opts}${e.effect === 'Paint' ? painter(e) : ''}
     </div>`;
@@ -1156,6 +1160,7 @@ document.addEventListener('change', (e) => {
   if (el.dataset.lfx === 'brush') { brush = el.value; return render(); }
   if (el.dataset.lfx === 'enabled') { fx.enabled = el.checked; return commit(); }
   if (el.dataset.lfx === 'randomColors') { fx.randomColors = el.checked; return commit({ render: false }); }
+  if (el.dataset.lopt && (el.tagName === 'SELECT' || el.type === 'number')) { (fx.options ??= {})[el.dataset.lopt] = Math.max(0, Math.round(+el.value || 0)); return commit(); }
   if (el.dataset.lopt && el.type === 'checkbox') { (fx.options ??= {})[el.dataset.lopt] = el.checked ? 1 : 0; return commit({ render: false }); }
 });
 document.addEventListener('input', (e) => {

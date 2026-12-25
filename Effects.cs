@@ -94,6 +94,67 @@ public static class Effects
 {
     static EffectOption O(string k, string l, double min, double max, double def, double step = 1) => new(k, l, min, max, def, step);
 
+    /// <summary>
+    /// The "Paint" effect: the user's per-LED colours, optionally moving. "motion" picks the movement;
+    /// "ring" splits the port into rings (fans) of that many LEDs which each move on their own.
+    /// </summary>
+    static void Painted(EffectCtx c)
+    {
+        int n = c.N, motion = (int)c.Opt("motion", 0), ring = (int)c.Opt("ring", 0);
+        int size = ring > 1 && ring < n ? ring : n;
+        double t = c.T;
+        Rgb Src(int led) => Rgb.FromHex(c.Paint != null && led < c.Paint.Count ? c.Paint[led] : null);
+
+        for (int led = 0; led < n; led++)
+        {
+            int start = led / size * size, len = Math.Min(size, n - start), pos = led - start;
+            // The painted colour at a fractional position in this ring, so movement is smooth.
+            Rgb At(double p)
+            {
+                p = ((p % len) + len) % len;
+                int a = (int)p;
+                return Rgb.Lerp(Src(start + a % len), Src(start + (a + 1) % len), p - a);
+            }
+
+            var col = Src(led);
+            switch (motion)
+            {
+                case 1: col = At(pos - t * 8); break;                                   // circle
+                case 2: col = At(pos + t * 8); break;                                   // circle, other way
+                case 3: col = At(pos - EffectCtx.Tri(t * 4 / len) * len); break;        // swing back and forth
+                case 4: col *= 0.5 - 0.5 * Math.Cos(t * Math.PI); break;                // fade in and out
+                case 5: if (((t % 1) + 1) % 1 >= 0.5) col = Rgb.Black; break;           // blink
+                case 6: col *= 0.55 + 0.45 * Math.Cos(2 * Math.PI * (pos / 8.0 - t)); break; // wave
+                case 7:                                                                 // twinkle
+                {
+                    double v = EffectCtx.Tri(t * 0.5 + EffectCtx.Hash(led * 131 + 7));
+                    col *= 0.15 + 0.85 * v * v * v;
+                    break;
+                }
+                case 8:                                                                 // wipe on, wipe off
+                {
+                    double head = (t * 8) % (2 * len);
+                    if (!(head < len ? pos <= head : pos > head - len)) col = Rgb.Black;
+                    break;
+                }
+                case 9: if (((pos - (long)Math.Floor(t * 6)) % 3 + 3) % 3 != 0) col = Rgb.Black; break; // chase
+                case 10:                                                                // cycle the painted colours
+                {
+                    var used = Enumerable.Range(start, len)
+                        .Select(k => c.Paint != null && k < c.Paint.Count ? c.Paint[k] : null)
+                        .Where(h => h != null).Distinct().ToList();
+                    if (used.Count == 0) break;
+                    double p = (t * 0.5 % used.Count + used.Count) % used.Count;
+                    int a = (int)p;
+                    col = Rgb.Lerp(Rgb.FromHex(used[a % used.Count]), Rgb.FromHex(used[(a + 1) % used.Count]), p - a);
+                    break;
+                }
+            }
+            // Positions are physical, so undo the port's "reverse" that is applied afterwards.
+            c.Leds[c.Reversed ? n - 1 - led : led] = col;
+        }
+    }
+
     public static readonly EffectSpec[] Specs =
     {
         new("Paint", "Custom (paint each LED)", "Static", 0, Array.Empty<EffectOption>(), "Give every LED its own colour"),
@@ -157,12 +218,7 @@ public static class Effects
             case "Fill": c.Fill(c.Col(0)); break;
 
             case "Paint":
-                // Painted positions are physical, so undo the port's "reverse" that is applied afterwards.
-                for (int i = 0; i < c.N; i++)
-                {
-                    int led = c.Reversed ? c.N - 1 - i : i;
-                    c.Leds[i] = Rgb.FromHex(c.Paint != null && led < c.Paint.Count ? c.Paint[led] : null);
-                }
+                Painted(c);
                 break;
 
             case "Breathing":

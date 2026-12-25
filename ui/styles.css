@@ -306,6 +306,10 @@ body.is-offline #profilebar, body.is-offline #tabs { visibility: hidden; }
 .card.fx.painting { grid-column: 1 / -1; }
 .paint-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 10px 0; }
 .paint-tools input[type=color] { width: 40px; height: 28px; padding: 0; border: 1px solid #555; border-radius: 4px; background: none; cursor: pointer; }
+.paint-move { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 10px; }
+.paint-move label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.paint-move select { width: auto; min-width: 190px; }
+.paint-move input[type=number] { width: 64px; flex: none; }
 .swatch { width: 22px; height: 22px; padding: 0; border: 1px solid #555; border-radius: 4px; cursor: pointer; }
 .swatch.on { outline: 2px solid #fff; outline-offset: 1px; }
 .swatch.off { background: linear-gradient(45deg, #000 45%, #888 45% 55%, #000 55%) !important; }
