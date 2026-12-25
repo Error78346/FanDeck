@@ -356,6 +356,7 @@ public class MainForm : Form
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
+        if (Visible) PostToPage("{\"type\":\"opened\"}"); // back from the tray: start on the leftmost tab
         if (Visible && _out != null) SendToService("{\"cmd\":\"ready\"}"); // refresh after being hidden
     }
 

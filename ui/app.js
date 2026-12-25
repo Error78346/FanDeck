@@ -30,6 +30,7 @@ const ICON = {
 
 let cfg = null, hw = null, env = null, live = null;
 let view = 'controls';
+let started = false;          // the first init picks the leftmost tab
 let renaming = null;          // "fan:<id>" | "curve:<id>" while an inline rename is open
 let showAll = false;          // show hidden + unconnected headers this session
 let lightDefs = null;         // lighting zones/effects from the service's init
@@ -47,7 +48,11 @@ function commit({ render: r = true } = {}) {
 let upd = null, updManual = false;
 function onHost(m) {
   switch (m.type) {
-    case 'init': offline = null; cfg = m.config; hw = m.hw; env = m.env; lightDefs = m.lighting ?? null; render(); break;
+    case 'init':
+      offline = null; cfg = m.config; hw = m.hw; env = m.env; lightDefs = m.lighting ?? null;
+      if (!started) { started = true; view = firstTab(); }
+      render(); break;
+    case 'opened': if (cfg) { view = firstTab(); renaming = null; render(); } break;
     case 'toast': toast(m.message); break;
     case 'offline': offline = m; render(); break;
     case 'config': cfg = m.config; render(); break;
@@ -112,6 +117,42 @@ const GRIP = '<span class="grip" title="Drag to move"><svg viewBox="0 0 24 24"><
 var drag = null;
 
 const dragItems = (list, d) => [...list.children].filter((el) => el.matches(d.item));
+
+// The tabs along the top can be dragged too; the leftmost one is what FanDeck opens on.
+const TAB_LIST = { list: '#tabs', item: 'button', group: () => 'tabs', key: (el) => el.dataset.view };
+var tabPress = null, tabDragged = false;
+
+function orderTabs() {
+  const list = $('#tabs'), saved = cfg.cardOrder?.tabs ?? [];
+  if (!saved.length || (drag && drag.list === list)) return;
+  const rank = (b) => { const i = saved.indexOf(b.dataset.view); return i < 0 ? saved.length : i; };
+  [...list.children].sort((x, y) => rank(x) - rank(y)).forEach((b) => list.append(b));
+}
+function firstTab() {
+  const first = cfg.cardOrder?.tabs?.[0];
+  return document.querySelector(`#tabs button[data-view="${first}"]`) ? first : 'controls';
+}
+
+// A tab is also a button, so it only lifts once the mouse has really moved.
+document.addEventListener('pointerdown', (e) => {
+  const el = e.target.closest('#tabs button');
+  tabDragged = false;
+  tabPress = el && e.button === 0 ? { el, clientX: e.clientX, clientY: e.clientY } : null;
+});
+document.addEventListener('pointermove', (e) => {
+  if (!tabPress || drag || Math.hypot(e.clientX - tabPress.clientX, e.clientY - tabPress.clientY) < 6) return;
+  const { el } = tabPress;
+  dropLifts(); tabDragged = true;
+  drag = { d: TAB_LIST, el, list: el.parentElement, last: null, moved: false, x: tabPress.clientX, y: tabPress.clientY, px: e.clientX, ...liftCard(el, tabPress) };
+  tabPress = null;
+  el.classList.add('dragging'); document.body.classList.add('is-dragging');
+});
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => { tabPress = null; setTimeout(() => (tabDragged = false)); });
+// Letting go after a drag must not count as clicking the tab.
+document.addEventListener('click', (e) => {
+  if (tabDragged && e.target.closest('#tabs')) { e.stopPropagation(); e.preventDefault(); }
+  tabDragged = false;
+}, true);
 
 function applyCardOrder() {
   drag = null; dropLifts(); // the cards were just rebuilt
@@ -180,7 +221,7 @@ document.addEventListener('pointermove', (e) => {
   drag.settle = setTimeout(() => { if (drag?.card === card) card.style.transform = 'rotate(3deg) scale(1.05)'; }, 90);
 
   const main = $('#main'), box = main.getBoundingClientRect();
-  if (e.clientY > box.bottom - 40) main.scrollBy(0, 14); else if (e.clientY < box.top + 40) main.scrollBy(0, -14);
+  if (drag.d === TAB_LIST) { /* the tabs don't scroll the page */ } else if (e.clientY > box.bottom - 40) main.scrollBy(0, 14); else if (e.clientY < box.top + 40) main.scrollBy(0, -14);
   const over = document.elementFromPoint(e.clientX, e.clientY)?.closest(drag.d.item);
   // Only move once per card the pointer enters, so unequal sizes don't make them flicker back and forth.
   if (!over || over === drag.el || over.parentElement !== drag.list) { if (over !== drag.last) drag.last = null; return; }
@@ -226,6 +267,7 @@ function render() {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'view-' + view));
   renderBanners();
+  orderTabs();
   ({ controls: renderControls, curves: renderCurves, sensors: renderSensors, lighting: renderLighting, settings: renderSettings })[view]();
   applyCardOrder();
   updateLive();
