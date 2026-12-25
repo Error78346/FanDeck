@@ -174,6 +174,8 @@ public class AppConfig
     /// <summary>User's names for sensor devices (keyed by hardware id, e.g. /nvme/0), e.g. "Games SSD".</summary>
     public Dictionary<string, string> DeviceNames { get; set; } = new();
     public AutoSwitch Auto { get; set; } = new();
+    /// <summary>Order the user dragged the UI's cards into, per group ("fans", "ports", …).</summary>
+    public Dictionary<string, List<string>> CardOrder { get; set; } = new();
     public LightingConfig Lighting { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>
     public float PanicTemp { get; set; } = 90;

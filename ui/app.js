@@ -97,6 +97,67 @@ function renderOffline() {
   </div>`;
 }
 
+// ---------------------------------------------------------------- drag cards into any order
+// Purely visual: the saved order lives in cfg.cardOrder, the data behind the cards is untouched.
+const DRAG_LISTS = [
+  { list: '#view-controls .grid', item: '.card.fan', group: () => 'fans', key: (el) => el.dataset.fan },
+  { list: '#view-curves .grid', item: '.card.curve', group: () => 'curves:' + profile().id, key: (el) => el.dataset.curve },
+  { list: '#view-lighting .grid.ports', item: '.card.port', group: () => 'ports', key: (el) => el.dataset.zone },
+  { list: '#view-lighting .grid.wide', item: '.card.fx', group: () => 'effects:' + scene()?.id, key: (el) => el.dataset.id },
+  { list: '#view-sensors [data-list=temps]', item: '.sensor-group', group: () => 'temps', key: (el) => el.dataset.group },
+  { list: '#view-sensors [data-list=loads]', item: '.sensor-group', group: () => 'loads', key: (el) => el.dataset.group },
+  { list: '#view-settings .grid', item: '.set-card', group: () => 'settings', key: (el) => el.querySelector('h4').textContent.trim() },
+];
+const GRIP = '<span class="grip" title="Drag to move"><svg viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg></span>';
+var drag = null;
+
+const dragItems = (list, d) => [...list.children].filter((el) => el.matches(d.item));
+
+function applyCardOrder() {
+  drag = null; // the cards were just rebuilt
+  for (const d of DRAG_LISTS) {
+    const list = $(d.list); if (!list || list.closest('.hidden')) continue;
+    const saved = cfg.cardOrder?.[d.group()] ?? [];
+    const rank = (el) => { const i = saved.indexOf(d.key(el)); return i < 0 ? saved.length : i; };
+    const tail = list.querySelector(':scope > .add-tile');
+    const items = dragItems(list, d);
+    if (saved.length) [...items].sort((x, y) => rank(x) - rank(y)).forEach((el) => list.insertBefore(el, tail));
+    for (const el of items) (el.querySelector('.card-head, h4') ?? el).insertAdjacentHTML('afterbegin', GRIP);
+  }
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const grip = e.target.closest('.grip'); if (!grip || e.button !== 0) return;
+  const d = DRAG_LISTS.find((x) => grip.closest(x.list) && grip.closest(x.item)); if (!d) return;
+  e.preventDefault();
+  const el = grip.closest(d.item);
+  drag = { d, el, list: el.parentElement, last: null, moved: false };
+  el.classList.add('dragging'); document.body.classList.add('is-dragging');
+});
+document.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const main = $('#main'), box = main.getBoundingClientRect();
+  if (e.clientY > box.bottom - 40) main.scrollBy(0, 14); else if (e.clientY < box.top + 40) main.scrollBy(0, -14);
+  const over = document.elementFromPoint(e.clientX, e.clientY)?.closest(drag.d.item);
+  // Only move once per card the pointer enters, so unequal sizes don't make them flicker back and forth.
+  if (!over || over === drag.el || over.parentElement !== drag.list) { if (over !== drag.last) drag.last = null; return; }
+  if (over === drag.last) return;
+  drag.last = over; drag.moved = true;
+  const items = dragItems(drag.list, drag.d);
+  drag.list.insertBefore(drag.el, items.indexOf(drag.el) < items.indexOf(over) ? over.nextSibling : over);
+});
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => {
+  if (!drag) return;
+  const { d, el, list, moved } = drag; drag = null;
+  el.classList.remove('dragging'); document.body.classList.remove('is-dragging');
+  if (!moved) return;
+  const shown = dragItems(list, d).map(d.key);
+  const group = d.group();
+  // Cards that aren't on screen right now (hidden fans) keep their place at the end.
+  (cfg.cardOrder ??= {})[group] = [...shown, ...(cfg.cardOrder?.[group] ?? []).filter((k) => !shown.includes(k))];
+  commit({ render: false });
+});
+
 function render() {
   if (offline) return renderOffline();
   document.body.classList.remove('is-offline');
@@ -108,6 +169,7 @@ function render() {
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'view-' + view));
   renderBanners();
   ({ controls: renderControls, curves: renderCurves, sensors: renderSensors, lighting: renderLighting, settings: renderSettings })[view]();
+  applyCardOrder();
   updateLive();
   const r = $('.rename'); if (r) { r.focus(); r.select(); }
 }
@@ -362,14 +424,14 @@ function tempGroups(list = hw.temps) {
 
 function renderSensors() {
   $('#view-sensors').innerHTML = `<div class="sec"><h3>Temperatures</h3><span class="count">pick any of these as a curve's sensor</span></div>` +
-    tempGroups().map((g) => `<div class="sensor-group"><h4><span class="dev-name">${esc(g.title)}</span><span class="dev-model">${esc(g.model)}</span>
+    `<div class="sensor-list" data-list="temps">` + tempGroups().map((g) => `<div class="sensor-group" data-group="${esc(g.key)}"><h4><span class="dev-name">${esc(g.title)}</span><span class="dev-model">${esc(g.model)}</span>
       <button class="icon-btn" data-act="device-rename" data-v="${esc(g.key)}" title="Name this device">${ICON.pencil}</button></h4>${g.temps.map((t) =>
       isLimit(t)
         ? `<div class="srow limit" data-temp="${esc(t.id)}" title="The drive's own threshold, not a reading: it throttles (warning) or shuts down (critical) at this temperature"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><span class="sub">drive limit</span></div>`
-        : `<div class="srow ${t.id === hw.cpuTempId ? 'cpu' : ''}" data-temp="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('') +
+        : `<div class="srow ${t.id === hw.cpuTempId ? 'cpu' : ''}" data-temp="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('') + '</div>' +
     (hw.loads?.length ? `<div class="sec" style="margin-top:22px"><h3>Load</h3><span class="count">what auto profile switching looks at</span></div>` +
-      tempGroups(hw.loads).map((g) => `<div class="sensor-group"><h4><span class="dev-name">${esc(g.title)}</span><span class="dev-model">${esc(g.model)}</span></h4>${g.temps.map((t) =>
-        `<div class="srow load" data-loadrow="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('') : '');
+      `<div class="sensor-list" data-list="loads">` + tempGroups(hw.loads).map((g) => `<div class="sensor-group" data-group="${esc(g.key)}"><h4><span class="dev-name">${esc(g.title)}</span><span class="dev-model">${esc(g.model)}</span></h4>${g.temps.map((t) =>
+        `<div class="srow load" data-loadrow="${esc(t.id)}"><span>${esc(t.name)}</span><span class="val" data-l="t">—</span><div class="bar"><i></i></div></div>`).join('')}</div>`).join('') + '</div>' : '');
 }
 
 // Fans worth offering in pickers: the ones the Controls page shows by default.
@@ -1040,7 +1102,7 @@ function renderLighting() {
         ? `<label class="chk"><input type="checkbox" data-lopt="${o.key}" ${v >= 0.5 ? 'checked' : ''}>${esc(o.label)}</label>`
         : `<div class="field"><label>${esc(o.label)}</label><input type="range" min="${o.min}" max="${o.max}" step="${o.step}" value="${v}" data-lopt="${o.key}"><span class="pct rng">${v}</span></div>`;
     }).join('');
-    return `<div class="card fx ${e.enabled ? 'on' : ''} ${e.effect === 'Paint' ? 'painting' : ''}" data-fx="${i}">
+    return `<div data-id="${esc(e.id)}" class="card fx ${e.enabled ? 'on' : ''} ${e.effect === 'Paint' ? 'painting' : ''}" data-fx="${i}">
       <div class="card-head"><select data-lfx="effect">${fxOptions(e.effect)}</select>
         <label class="sw" title="Run this effect"><input type="checkbox" data-lfx="enabled" ${e.enabled ? 'checked' : ''}><span></span></label>
         <button class="icon-btn danger" data-lact="fx-del" title="Remove effect">${ICON.trash}</button></div>

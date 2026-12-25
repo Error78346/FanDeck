@@ -310,6 +310,12 @@ body.is-offline #profilebar, body.is-offline #tabs { visibility: hidden; }
 .paint-move label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .paint-move select { width: auto; min-width: 190px; }
 .paint-move input[type=number] { width: 64px; flex: none; }
+.grip { display: inline-flex; flex: none; margin-left: -6px; cursor: grab; color: #666; touch-action: none; }
+.grip:hover { color: #ccc; }
+.grip svg { width: 16px; height: 18px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; }
+.card-head .grip svg { width: 16px; height: 18px; }
+.dragging { opacity: .6; outline: 2px dashed var(--accent-hi); outline-offset: 2px; }
+body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
 .swatch { width: 22px; height: 22px; padding: 0; border: 1px solid #555; border-radius: 4px; cursor: pointer; }
 .swatch.on { outline: 2px solid #fff; outline-offset: 1px; }
 .swatch.off { background: linear-gradient(45deg, #000 45%, #888 45% 55%, #000 55%) !important; }
