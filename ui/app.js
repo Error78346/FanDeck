@@ -880,6 +880,7 @@ if (!host) {
       effects: [
         { id: 'Fill', name: 'Fill', group: 'Static', colors: 1, options: [], hint: 'One solid colour' },
         { id: 'Breathing', name: 'Breathing', group: 'Basic', colors: 2, options: [] },
+        { id: 'Paint', name: 'Custom (paint each LED)', group: 'Static', colors: 0, options: [], hint: 'Give every LED its own colour' },
         { id: 'RainbowWave', name: 'Rainbow wave', group: 'Waves', colors: 0, options: [{ key: 'width', label: 'Rainbows across zone', min: 0.25, max: 4, default: 1, step: 0.25 }] },
         { id: 'CustomGradientWave', name: 'Custom gradient wave', group: 'Waves', colors: 6, options: [{ key: 'spread', label: 'Gradients across zone', min: 0.25, max: 4, default: 1, step: 0.25 }, { key: 'reverse', label: 'Reverse', min: 0, max: 1, default: 0, step: 1 }] },
         { id: 'Comet', name: 'Comet', group: 'Motion', colors: 1, options: [{ key: 'tail', label: 'Tail length', min: 5, max: 80, default: 30, step: 1 }] }],
@@ -919,6 +920,7 @@ if (!host) {
       frame[z.id] = Array.from({ length: n }, (_, i) => {
         if (!fx) return '#000000';
         const x = (i + 0.5) / n, t = mock.t * fx.speed / 50;
+        if (fx.effect === 'Paint') return fx.paint?.[z.id]?.[i] ?? '#000';
         if (fx.effect === 'Fill') return fx.colors[0];
         if (fx.effect === 'CustomGradientWave') return fx.colors[Math.floor(((x - t * 0.15) % 1 + 1) % 1 * fx.colors.length)];
         return `hsl(${Math.round(((x - t * 0.2) % 1 + 1) % 1 * 360)} 100% 50%)`;
@@ -940,6 +942,69 @@ function zoneCfg(id) { return (lcfg().zones[id] ??= { name: null, ledCount: 0, r
 function zoneName(z) { return lcfg().zones[z.id]?.name || z.defaultName; }
 function zoneLeds(z) { return z.resizable && lcfg().zones[z.id]?.ledCount > 0 ? Math.min(lcfg().zones[z.id].ledCount, z.maxLeds) : z.defaultLeds; }
 function fxSpec(id) { return lightDefs?.effects.find((e) => e.id === id); }
+
+// ---- per-LED painter (the "Paint" effect)
+var brush = '#ff0000';        // null = off
+var stroke = null;            // last pointer position while painting
+const SWATCHES = ['#ff0000', '#ff8000', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#8000ff', '#ff00ff', '#ffffff'];
+
+function painter(e) {
+  const zones = lightDefs.zones.filter((z) => e.zones.includes(z.id));
+  const used = [...new Set(Object.values(e.paint ?? {}).flat().filter(Boolean))].filter((c) => !SWATCHES.includes(c)).slice(0, 12);
+  const swatch = (c) => `<button class="swatch ${c === brush ? 'on' : ''} ${c ? '' : 'off'}" data-lact="brush" data-v="${c ?? ''}" style="background:${esc(c ?? '#000')}" title="${c ?? 'Off'}"></button>`;
+  const leds = (z) => Array.from({ length: zoneLeds(z) }, (_, k) => {
+    const c = e.paint?.[z.id]?.[k];
+    return `<button class="led ${c ? 'lit' : ''}" data-led="${k}" style="${c ? `--led:${esc(c)}` : ''}" title="LED ${k + 1}">${k + 1}</button>`;
+  }).join('');
+  return `<div class="paint-tools"><input type="color" value="${brush ?? '#000000'}" data-lfx="brush" title="Brush colour">
+      ${[...SWATCHES, ...used, null].map(swatch).join('')}</div>
+    ${zones.length ? zones.map((z) => `<div class="paint-zone" data-zone="${z.id}">
+        <div class="paint-head"><span>${esc(zoneName(z))}</span><span class="sp"></span>
+          <button class="btn sm" data-lact="paint-all">Fill all</button><button class="btn sm" data-lact="paint-clear">Clear</button></div>
+        <div class="leds">${leds(z)}</div></div>`).join('')
+      : '<div class="sub">Switch on a port above to paint its LEDs.</div>'}
+    <div class="sub">Click or drag to paint. Right-click an LED to pick up its colour.</div>`;
+}
+
+function paintLed(cell) {
+  const fx = scene()?.effects[+cell.closest('[data-fx]').dataset.fx]; if (!fx) return;
+  const zid = cell.closest('[data-zone]').dataset.zone, k = +cell.dataset.led;
+  const row = ((fx.paint ??= {})[zid] ??= []);
+  while (row.length <= k) row.push(null);
+  if (row[k] === brush) return;
+  row[k] = brush;
+  cell.classList.toggle('lit', !!brush);
+  cell.style.setProperty('--led', brush ?? '');
+  commit({ render: false });
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const cell = e.target.closest('[data-led]'); if (!cell || e.button !== 0) return;
+  e.preventDefault(); stroke = { x: e.clientX, y: e.clientY }; paintLed(cell);
+});
+document.addEventListener('pointermove', (e) => {
+  if (!stroke) return;
+  // Walk the line since the last event so a fast drag doesn't skip LEDs.
+  const dx = e.clientX - stroke.x, dy = e.clientY - stroke.y, steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 8));
+  for (let i = 1; i <= steps; i++) {
+    const cell = document.elementFromPoint(stroke.x + (dx * i) / steps, stroke.y + (dy * i) / steps)?.closest('[data-led]');
+    if (cell) paintLed(cell);
+  }
+  stroke = { x: e.clientX, y: e.clientY };
+});
+// Re-render once the stroke is over so new colours join the swatches.
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => { if (stroke) { stroke = null; render(); } });
+document.addEventListener('keydown', (e) => {
+  const cell = e.target.closest?.('[data-led]');
+  if (cell && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); paintLed(cell); }
+});
+document.addEventListener('contextmenu', (e) => {
+  const cell = e.target.closest('[data-led]'); if (!cell) return;
+  e.preventDefault();
+  const fx = scene()?.effects[+cell.closest('[data-fx]').dataset.fx];
+  brush = fx?.paint?.[cell.closest('[data-zone]').dataset.zone]?.[+cell.dataset.led] ?? null;
+  render();
+});
 
 function renderLighting() {
   const l = lcfg(), defs = lightDefs;
@@ -971,16 +1036,16 @@ function renderLighting() {
         ? `<label class="chk"><input type="checkbox" data-lopt="${o.key}" ${v >= 0.5 ? 'checked' : ''}>${esc(o.label)}</label>`
         : `<div class="field"><label>${esc(o.label)}</label><input type="range" min="${o.min}" max="${o.max}" step="${o.step}" value="${v}" data-lopt="${o.key}"><span class="pct rng">${v}</span></div>`;
     }).join('');
-    return `<div class="card fx ${e.enabled ? 'on' : ''}" data-fx="${i}">
+    return `<div class="card fx ${e.enabled ? 'on' : ''} ${e.effect === 'Paint' ? 'painting' : ''}" data-fx="${i}">
       <div class="card-head"><select data-lfx="effect">${fxOptions(e.effect)}</select>
         <label class="sw" title="Run this effect"><input type="checkbox" data-lfx="enabled" ${e.enabled ? 'checked' : ''}><span></span></label>
         <button class="icon-btn danger" data-lact="fx-del" title="Remove effect">${ICON.trash}</button></div>
       ${sp.hint ? `<div class="sub">${esc(sp.hint)}</div>` : ''}
       <div class="drives"><span class="lbl">On</span>${defs.zones.map((z) =>
         `<button class="fchip ${e.zones.includes(z.id) ? 'on' : ''}" data-lact="fx-zone" data-v="${z.id}">${esc(zoneName(z))}</button>`).join('')}</div>
-      <div class="field"><label>Speed</label><input type="range" min="1" max="100" value="${e.speed}" data-lfx="speed"><span class="pct rng">${fmt(e.speed)}</span></div>
+      ${e.effect === 'Paint' ? '' : `<div class="field"><label>Speed</label><input type="range" min="1" max="100" value="${e.speed}" data-lfx="speed"><span class="pct rng">${fmt(e.speed)}</span></div>`}
       <div class="field"><label>Bright</label><input type="range" min="0" max="100" value="${e.brightness}" data-lfx="brightness"><span class="pct rng">${fmt(e.brightness)}%</span></div>
-      ${colors}${opts}
+      ${colors}${opts}${e.effect === 'Paint' ? painter(e) : ''}
     </div>`;
   };
   $('#view-lighting').innerHTML = `
@@ -1054,6 +1119,12 @@ document.addEventListener('click', (e) => {
       if (fx.zones.includes(z)) for (const o of sc.effects) if (o !== fx) o.zones = o.zones.filter((x) => x !== z);
       return commit();
     }
+    case 'brush': brush = b.dataset.v || null; return render();
+    case 'paint-all': case 'paint-clear': {
+      const z = lightDefs.zones.find((x) => x.id === zEl.dataset.zone);
+      (fx.paint ??= {})[z.id] = act === 'paint-all' ? Array(zoneLeds(z)).fill(brush) : [];
+      return commit();
+    }
     case 'color-add': fx.colors = [...(fx.colors ?? []), fx.colors?.at(-1) ?? '#22c55e']; return commit();
     case 'color-del': fx.colors.splice(+b.dataset.k, 1); return commit();
   }
@@ -1082,6 +1153,7 @@ document.addEventListener('change', (e) => {
     while ((fx.colors?.length ?? 0) < (sp?.colors ?? 0)) fx.colors.push(newEffect(el.value).colors[fx.colors.length] ?? '#ffffff');
     return commit();
   }
+  if (el.dataset.lfx === 'brush') { brush = el.value; return render(); }
   if (el.dataset.lfx === 'enabled') { fx.enabled = el.checked; return commit(); }
   if (el.dataset.lfx === 'randomColors') { fx.randomColors = el.checked; return commit({ render: false }); }
   if (el.dataset.lopt && el.type === 'checkbox') { (fx.options ??= {})[el.dataset.lopt] = el.checked ? 1 : 0; return commit({ render: false }); }

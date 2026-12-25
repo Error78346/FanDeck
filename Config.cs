@@ -132,6 +132,8 @@ public class LightEffect
     public double Brightness { get; set; } = 100;
     public List<string> Colors { get; set; } = new();
     public bool RandomColors { get; set; }
+    /// <summary>"Paint" effect: a hex colour per LED, keyed by zone id. LEDs past the end (or null) are off.</summary>
+    public Dictionary<string, List<string?>> Paint { get; set; } = new();
     public Dictionary<string, double> Options { get; set; } = new();
 }
 

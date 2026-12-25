@@ -105,7 +105,12 @@ public sealed class LightingEngine : IDisposable
                             var key = e.Id + "/" + zid + "/" + e.Effect + "/" + buf.Length;
                             if (!_state.TryGetValue(key, out var st)) _state[key] = st = new();
                             var tmp = new Rgb[buf.Length];
-                            Effects.Render(new EffectCtx { Leds = tmp, E = e, State = st, Rng = _rng, T = ph, Dt = dt * speed });
+                            Effects.Render(new EffectCtx
+                            {
+                                Leds = tmp, E = e, State = st, Rng = _rng, T = ph, Dt = dt * speed,
+                                Paint = e.Paint?.GetValueOrDefault(zid),
+                                Reversed = lc.Zones.TryGetValue(zid, out var port) && port.Reverse,
+                            });
                             for (int i = 0; i < buf.Length; i++) buf[i] = tmp[i] * bright;
                         }
                     }

@@ -43,6 +43,9 @@ public sealed class EffectCtx
     public required LightEffect E;
     public required Dictionary<string, object> State;
     public required Random Rng;
+    /// <summary>This zone's painted colours, and whether the port is set to reverse.</summary>
+    public List<string?>? Paint;
+    public bool Reversed;
     /// <summary>Speed-scaled time in "beats": 1.0 per second at speed 50.</summary>
     public double T;
     /// <summary>Speed-scaled seconds since last frame.</summary>
@@ -93,6 +96,7 @@ public static class Effects
 
     public static readonly EffectSpec[] Specs =
     {
+        new("Paint", "Custom (paint each LED)", "Static", 0, Array.Empty<EffectOption>(), "Give every LED its own colour"),
         new("Fill", "Fill", "Static", 1, Array.Empty<EffectOption>(), "One solid colour"),
         new("Breathing", "Breathing", "Basic", 2, Array.Empty<EffectOption>(), "Fades in and out, next colour each breath"),
         new("SpectrumCycling", "Spectrum cycling", "Basic", 0, Array.Empty<EffectOption>(), "Whole zone slowly cycles the rainbow"),
@@ -151,6 +155,15 @@ public static class Effects
         switch (c.E.Effect)
         {
             case "Fill": c.Fill(c.Col(0)); break;
+
+            case "Paint":
+                // Painted positions are physical, so undo the port's "reverse" that is applied afterwards.
+                for (int i = 0; i < c.N; i++)
+                {
+                    int led = c.Reversed ? c.N - 1 - i : i;
+                    c.Leds[i] = Rgb.FromHex(c.Paint != null && led < c.Paint.Count ? c.Paint[led] : null);
+                }
+                break;
 
             case "Breathing":
             {
