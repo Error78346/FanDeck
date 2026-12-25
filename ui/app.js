@@ -114,7 +114,7 @@ var drag = null;
 const dragItems = (list, d) => [...list.children].filter((el) => el.matches(d.item));
 
 function applyCardOrder() {
-  drag = null; // the cards were just rebuilt
+  drag = null; dropLifts(); // the cards were just rebuilt
   for (const d of DRAG_LISTS) {
     const list = $(d.list); if (!list || list.closest('.hidden')) continue;
     const saved = cfg.cardOrder?.[d.group()] ?? [];
@@ -126,16 +126,59 @@ function applyCardOrder() {
   }
 }
 
+// The picked-up card is a copy floating under the mouse; the real one stays in the grid as its empty slot.
+function liftCard(el, e) {
+  const r = el.getBoundingClientRect();
+  const holder = document.createElement('div'), card = el.cloneNode(true);
+  const fields = card.querySelectorAll('input, select'); // cloning doesn't copy what was typed or picked
+  el.querySelectorAll('input, select').forEach((f, i) => { fields[i].value = f.value; fields[i].checked = f.checked; });
+  holder.className = 'lift';
+  holder.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+  card.style.transformOrigin = `${e.clientX - r.left}px ${e.clientY - r.top}px`; // swing from where it's held
+  holder.append(card);
+  document.body.append(holder);
+  card.offsetWidth; // start flat, so picking it up animates
+  holder.classList.add('up');
+  card.style.transform = 'rotate(3deg) scale(1.05)';
+  return { holder, card };
+}
+
+// Cards making way glide to their new spot instead of jumping.
+function glide(items, move) {
+  const before = items.map((el) => el.getBoundingClientRect());
+  move();
+  items.forEach((el, i) => {
+    const now = el.getBoundingClientRect(), dx = before[i].left - now.left, dy = before[i].top - now.top;
+    if (dx || dy) el.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
+  });
+}
+
+function dropLifts() {
+  document.querySelectorAll('.lift').forEach((h) => h.remove());
+  document.body.classList.remove('is-dragging');
+}
+
 document.addEventListener('pointerdown', (e) => {
-  const grip = e.target.closest('.grip'); if (!grip || e.button !== 0) return;
+  const grip = e.target.closest('.grip'); if (!grip || e.button !== 0 || drag) return;
   const d = DRAG_LISTS.find((x) => grip.closest(x.list) && grip.closest(x.item)); if (!d) return;
   e.preventDefault();
+  dropLifts(); // a card still landing from the last drag
   const el = grip.closest(d.item);
-  drag = { d, el, list: el.parentElement, last: null, moved: false };
+  el.parentElement.querySelectorAll('.dragging').forEach((x) => x.classList.remove('dragging'));
+  drag = { d, el, list: el.parentElement, last: null, moved: false, x: e.clientX, y: e.clientY, px: e.clientX, ...liftCard(el, e) };
   el.classList.add('dragging'); document.body.classList.add('is-dragging');
 });
 document.addEventListener('pointermove', (e) => {
   if (!drag) return;
+  drag.holder.style.transform = `translate(${e.clientX - drag.x}px,${e.clientY - drag.y}px)`;
+  // Lean into the direction of travel, then settle back to the resting tilt.
+  const lean = Math.max(-9, Math.min(12, 3 + (e.clientX - drag.px) * 0.35));
+  drag.px = e.clientX;
+  drag.card.style.transform = `rotate(${lean}deg) scale(1.05)`;
+  clearTimeout(drag.settle);
+  const card = drag.card;
+  drag.settle = setTimeout(() => { if (drag?.card === card) card.style.transform = 'rotate(3deg) scale(1.05)'; }, 90);
+
   const main = $('#main'), box = main.getBoundingClientRect();
   if (e.clientY > box.bottom - 40) main.scrollBy(0, 14); else if (e.clientY < box.top + 40) main.scrollBy(0, -14);
   const over = document.elementFromPoint(e.clientX, e.clientY)?.closest(drag.d.item);
@@ -144,12 +187,27 @@ document.addEventListener('pointermove', (e) => {
   if (over === drag.last) return;
   drag.last = over; drag.moved = true;
   const items = dragItems(drag.list, drag.d);
-  drag.list.insertBefore(drag.el, items.indexOf(drag.el) < items.indexOf(over) ? over.nextSibling : over);
+  glide(items.filter((x) => x !== drag.el), () =>
+    drag.list.insertBefore(drag.el, items.indexOf(drag.el) < items.indexOf(over) ? over.nextSibling : over));
 });
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => {
   if (!drag) return;
-  const { d, el, list, moved } = drag; drag = null;
-  el.classList.remove('dragging'); document.body.classList.remove('is-dragging');
+  const { d, el, list, moved, holder, card, settle } = drag; drag = null;
+  clearTimeout(settle);
+  document.body.classList.remove('is-dragging');
+
+  // Put it down: fly to the slot, lay flat, then hand back to the real card.
+  const r = el.getBoundingClientRect();
+  holder.classList.remove('up'); holder.classList.add('landing');
+  holder.style.transform = `translate(${r.left - parseFloat(holder.style.left)}px,${r.top - parseFloat(holder.style.top)}px)`;
+  card.style.transform = 'none';
+  setTimeout(() => {
+    if (!holder.isConnected) return; // another drag or a re-render got there first
+    holder.remove();
+    el.classList.remove('dragging');
+    el.animate([{ transform: 'scale(1.025)' }, { transform: 'scale(.99)' }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
+  }, 240);
+
   if (!moved) return;
   const shown = dragItems(list, d).map(d.key);
   const group = d.group();
