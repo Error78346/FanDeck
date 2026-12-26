@@ -62,7 +62,7 @@ function selectedCard() {
     ${timed ? scrRow('Looks like', `<select data-scr="el.format">${SCR_FORMATS[e.type].map((f) => opt(f[0], e.format, f[1])).join('')}</select>`) : ''}
     ${worded ? scrRow('Font', `<select data-scr="el.font">${fontOptions(e.font, `Default (${scr().defaultFont})`)}</select>`) : ''}
     ${worded ? scrRow('Style', scrCheck('el.bold', e.bold, 'Bold') + scrCheck('el.italic', e.italic, 'Italic')) : ''}
-    ${scrRow('Size', scrRange('el.size', e.size, 10, ['gauge', 'bar'].includes(e.type) ? 600 : 260))}
+    ${scrRow('Size', scrRange('el.size', e.size, 10, scrMaxSize(e)))}
     ${scrRow('Colour', `<input type="color" value="${esc(e.color)}" data-scr="el.color">`)}
     ${scrRow('Position', `X ${scrNum('el.x', e.x)} Y ${scrNum('el.y', e.y)}`)}
     <div class="scr-btns"><button class="btn" data-sact="center-x">Centre across</button><button class="btn" data-sact="center-y">Centre down</button>
@@ -70,11 +70,16 @@ function selectedCard() {
   </div>`;
 }
 
+const scrMaxSize = (e) => (e.type === 'gauge' || e.type === 'bar' ? 600 : 400);
+// A bar is too thin to pull from above or below, so it only gets the side arrows.
+const scrGrips = (e) => (e.type === 'bar' ? ['l', 'r'] : ['l', 'r', 't', 'b'])
+  .map((side) => `<i class="scr-grip ${side}" title="Resize">${side === 'l' || side === 'r' ? '↔' : '↕'}</i>`).join('');
+
 function renderScreen() {
   const view = $('#view-screen');
   if (!lcdDefs) { view.innerHTML = '<div class="sec"><h3>Cooler screen</h3></div><div class="sub">The cooler screen needs a newer FanDeck service.</div>'; return; }
   const l = scr(), t = scrTheme(), { w, h } = scrSize();
-  const height = Math.min(620, Math.max(360, innerHeight - 250)), width = Math.round(height * w / h);
+  const height = Math.min(620, Math.max(360, innerHeight - 280)), width = Math.round(height * w / h);
   const listScroll = view.querySelector('.scr-items')?.scrollTop ?? 0;
   view.innerHTML = `
     <div class="sec"><h3>Cooler screen</h3><span class="count" data-s="status"></span><span class="sp"></span>
@@ -92,9 +97,9 @@ function renderScreen() {
       <div class="scr-stage-wrap">
         <div class="scr-stage" tabindex="0" style="width:${width}px;height:${height}px">
           <img alt="" ${scrShot ? `src="${scrShot.preview}"` : ''}><div class="scr-guide v"></div><div class="scr-guide h"></div>
-          ${t.elements.map((e) => `<div class="scr-h ${e.id === scrSel ? 'on' : ''}" data-el="${esc(e.id)}" title="${esc(SCR_TYPES[e.type])}: ${esc(scrName(e))}"></div>`).join('')}
+          ${t.elements.map((e) => `<div class="scr-h ${e.id === scrSel ? 'on' : ''}" data-el="${esc(e.id)}" title="${esc(SCR_TYPES[e.type])}: ${esc(scrName(e))}">${scrGrips(e)}</div>`).join('')}
         </div>
-        <div class="sub">Drag things to move them. Arrow keys nudge.</div>
+        <div class="sub">Drag to move, pull an arrow to resize, Del to remove.</div>
       </div>
       <div class="scr-side">
         <div class="card"><h4>Add to the screen</h4>
@@ -131,7 +136,9 @@ function placeHandles() {
   const { w, h } = scrSize();
   for (const box of document.querySelectorAll('.scr-h')) {
     const e = scrTheme().elements.find((x) => x.id === box.dataset.el); if (!e) continue;
-    const measured = scrShot?.boxes?.[e.id];
+    // While resizing, grow the box straight away; the service's measurement lags behind.
+    const pulled = scrDrag?.grip && scrDrag.id === e.id ? e.size / scrDrag.size : 0;
+    const measured = pulled ? [0, 0, scrDrag.w * pulled, scrDrag.h * pulled] : scrShot?.boxes?.[e.id];
     const bw = measured ? measured[2] : (e.type === 'gauge' || e.type === 'bar' ? e.size : e.size * 2.4) / w;
     const bh = measured ? measured[3] : (e.type === 'gauge' ? e.size : e.type === 'bar' ? Math.max(4, e.size / 14) : e.size * 1.2) / h;
     box.style.cssText = `left:${(e.x / w - bw / 2) * 100}%;top:${(e.y / h - bh / 2) * 100}%;width:${bw * 100}%;height:${bh * 100}%`;
@@ -160,14 +167,28 @@ function updateScreen() {
 document.addEventListener('pointerdown', (ev) => {
   const box = ev.target.closest('.scr-h'); if (!box || ev.button !== 0) return;
   ev.preventDefault();
+  const grip = ev.target.closest('.scr-grip')?.classList;
   if (scrSel !== box.dataset.el) { scrSel = box.dataset.el; renderScreen(); }
   const e = scrElement(), stage = $('.scr-stage'); if (!e) return;
   stage.focus({ preventScroll: true });
   scrDrag = { x: ev.clientX, y: ev.clientY, ex: e.x, ey: e.y, scale: scrSize().w / stage.clientWidth, moved: false };
+  if (!grip) return;
+  // Resizing is about the item's centre: twice as far from it, twice the size.
+  const now = $(`.scr-h[data-el="${CSS.escape(e.id)}"]`), r = now.getBoundingClientRect(), side = grip.contains('l') || grip.contains('r');
+  const centre = side ? r.left + r.width / 2 : r.top + r.height / 2;
+  Object.assign(scrDrag, { grip: side ? 'x' : 'y', id: e.id, size: e.size, w: r.width / stage.clientWidth, h: r.height / stage.clientHeight,
+    centre, from: Math.max(8, Math.abs((side ? ev.clientX : ev.clientY) - centre)) });
 });
 document.addEventListener('pointermove', (ev) => {
   if (!scrDrag) return;
   const e = scrElement(); if (!e) return;
+  if (scrDrag.grip) {
+    const away = Math.abs((scrDrag.grip === 'x' ? ev.clientX : ev.clientY) - scrDrag.centre);
+    e.size = Math.round(Math.max(10, Math.min(scrMaxSize(e), scrDrag.size * away / scrDrag.from)));
+    scrDrag.moved = true;
+    placeHandles();
+    return scrLive();
+  }
   const { w, h } = scrSize(), snap = 7 * scrDrag.scale;
   let x = scrDrag.ex + (ev.clientX - scrDrag.x) * scrDrag.scale, y = scrDrag.ey + (ev.clientY - scrDrag.y) * scrDrag.scale;
   const midX = Math.abs(x - w / 2) < snap, midY = Math.abs(y - h / 2) < snap;
@@ -181,15 +202,29 @@ document.addEventListener('pointermove', (ev) => {
 });
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => {
   if (!scrDrag) return;
-  const { moved } = scrDrag; scrDrag = null;
+  const { moved, grip, id, size, w, h } = scrDrag, e = scrElement();
+  // Keep the resized box until the next picture brings a fresh measurement.
+  if (grip && moved && e && scrShot?.boxes) {
+    const k = e.size / size, s = scrSize();
+    scrShot.boxes[id] = [e.x / s.w - (w * k) / 2, e.y / s.h - (h * k) / 2, w * k, h * k];
+  }
+  scrDrag = null;
   if (moved) renderScreen();
 });
+// Del removes the selected item and arrows nudge it, wherever on the Screen tab you last clicked,
+// except while typing in a box (or, for the arrows, while a list or slider has the keyboard).
 document.addEventListener('keydown', (ev) => {
-  if (!ev.target.closest?.('.scr-stage')) return;
-  const e = scrElement(), step = ev.shiftKey ? 10 : 1; if (!e) return;
+  if ($('#view-screen').classList.contains('hidden') || !$('#modal').classList.contains('hidden')) return;
+  const e = scrSel && scrElement(); if (!e) return;
+  if (ev.target.matches?.('input[type=text], input[type=number], textarea')) return;
+  if (ev.key === 'Delete' || ev.key === 'Backspace') {
+    ev.preventDefault();
+    scrTheme().elements = scrTheme().elements.filter((x) => x !== e); scrSel = null; return commit();
+  }
+  if (ev.target.matches?.('input, select')) return;
+  const step = ev.shiftKey ? 10 : 1;
   const move = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[ev.key];
   if (move) { ev.preventDefault(); e.x += move[0]; e.y += move[1]; placeHandles(); scrLive(); }
-  if (ev.key === 'Delete') { scrTheme().elements = scrTheme().elements.filter((x) => x !== e); scrSel = null; commit(); }
 });
 
 // ---- buttons

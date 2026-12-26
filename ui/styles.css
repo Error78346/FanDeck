@@ -348,11 +348,18 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .scr-bar .icon-btn svg { width: 18px; height: 18px; }
 .scr-cols { display: flex; align-items: flex-start; gap: 16px; }
 .scr-stage-wrap { position: sticky; top: 0; flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.scr-stage { position: relative; background: #000; border: 6px solid #0a0a0a; border-radius: 12px; box-sizing: content-box; user-select: none; touch-action: none; overflow: hidden; outline: none; }
+.scr-stage { position: relative; background: #000; border: 6px solid #0a0a0a; border-radius: 12px; box-sizing: content-box; user-select: none; touch-action: none; outline: none; clip-path: inset(-22px); }
 .scr-stage img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .scr-h { position: absolute; border: 1px dashed rgba(255,255,255,.28); border-radius: 3px; cursor: move; min-width: 14px; min-height: 14px; }
 .scr-h:hover { border-color: #fff; background: rgba(255,255,255,.08); }
 .scr-h.on { border: 2px solid var(--accent-hi); background: rgba(34,197,94,.14); }
+.scr-h.on { z-index: 2; }
+.scr-h:hover { z-index: 3; }
+.scr-grip { position: absolute; display: none; width: 18px; height: 18px; border-radius: 50%; background: var(--accent-hi); color: #04140a; font: 700 13px/18px sans-serif; font-style: normal; text-align: center; box-shadow: 0 0 3px #000; }
+.scr-h:hover .scr-grip, .scr-h.on .scr-grip { display: block; }
+.scr-grip.l, .scr-grip.r { top: calc(50% - 9px); cursor: ew-resize; }
+.scr-grip.t, .scr-grip.b { left: calc(50% - 9px); cursor: ns-resize; }
+.scr-grip.l { left: -11px; } .scr-grip.r { right: -11px; } .scr-grip.t { top: -11px; } .scr-grip.b { bottom: -11px; }
 .scr-guide { position: absolute; background: var(--accent-hi); pointer-events: none; display: none; }
 .scr-guide.v { left: 50%; top: 0; bottom: 0; width: 1px; }
 .scr-guide.h { top: 50%; left: 0; right: 0; height: 1px; }
