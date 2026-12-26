@@ -336,7 +336,7 @@ public sealed class LcdEngine : IDisposable
 
     int? DrawBackground(Graphics g, LcdTheme theme, int w, int h)
     {
-        var key = $"{theme.Image}|{w}x{h}|{theme.CropX},{theme.CropY},{theme.CropW},{theme.CropH}";
+        var key = $"{theme.Image}|{w}x{h}|{theme.CropX},{theme.CropY},{theme.CropW},{theme.CropH}|{theme.Dim}";
         if (key != _bgKey) LoadBackground(theme, w, h, key);
         if (_bg.Count == 0) return null;
         if (_bg.Count > 1 && DateTime.UtcNow >= _bgDue)
@@ -345,11 +345,6 @@ public sealed class LcdEngine : IDisposable
             _bgDue = DateTime.UtcNow.AddMilliseconds(_bg[_bgFrame].Ms);
         }
         g.DrawImageUnscaled(_bg[_bgFrame % _bg.Count].Image, 0, 0);
-        if (theme.Dim > 0)
-        {
-            using var shade = new SolidBrush(Color.FromArgb((int)(255 * Math.Clamp(theme.Dim, 0, 100) / 100), Color.Black));
-            g.FillRectangle(shade, 0, 0, w, h);
-        }
         return _bg.Count > 1 ? Math.Clamp(_bg[_bgFrame % _bg.Count].Ms, 40, 500) : null;
     }
 
@@ -368,7 +363,16 @@ public sealed class LcdEngine : IDisposable
         using var g = Graphics.FromImage(scaled);
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.DrawImage(src, new Rectangle(0, 0, w, h), from, GraphicsUnit.Pixel);
+        // Place the whole picture so that "from" lands on the screen. Where the crop reaches past the
+        // picture (zoomed out) nothing is drawn, and the theme's background colour shows through.
+        float sx = w / from.Width, sy = h / from.Height;
+        var to = Rectangle.Round(new RectangleF(-from.X * sx, -from.Y * sy, src.Width * sx, src.Height * sy));
+        using var edges = new ImageAttributes();
+        edges.SetWrapMode(WrapMode.TileFlipXY); // no faded border
+        // Darken (or, below zero, lighten) the picture only: the background colour stays as picked.
+        float d = (float)Math.Clamp(t.Dim / 100, -1, 1), keep = 1 - Math.Abs(d), lift = Math.Max(0, -d);
+        edges.SetColorMatrix(new ColorMatrix { Matrix00 = keep, Matrix11 = keep, Matrix22 = keep, Matrix40 = lift, Matrix41 = lift, Matrix42 = lift });
+        g.DrawImage(src, to, 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, edges);
         return scaled;
     }
 

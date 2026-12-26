@@ -381,8 +381,9 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .scr-row .val { width: 52px; text-align: right; color: var(--muted); }
 .scr-btns { display: flex; flex-wrap: wrap; gap: 6px; }
 .crop-box { position: relative; margin: 0 auto 10px; overflow: hidden; background: #000; touch-action: none; }
-.crop-box img { display: block; width: 100%; height: 100%; pointer-events: none; }
-.crop-rect { position: absolute; border: 2px solid var(--accent-hi); box-shadow: 0 0 0 2000px rgba(0,0,0,.62); cursor: move; }
+.crop-box { cursor: grab; }
+.crop-box:active { cursor: grabbing; }
+.crop-box img { position: absolute; max-width: none; pointer-events: none; }
 label.btn { display: inline-flex; align-items: center; cursor: pointer; }
 .scr-add .btn, .scr-btns .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .scr-add .btn svg { width: 14px; height: 14px; flex: none; }

@@ -110,7 +110,7 @@ function renderScreen() {
         <div class="card"><h4>Background</h4>
           <div class="scr-btns">${scrFile('image', t.image ? 'Change picture or video…' : 'Choose picture or video…', 'image/png,image/jpeg,image/gif,image/bmp,image/webp,video/*')}
             ${t.image ? '<button class="btn" data-sact="crop">Crop…</button><button class="btn" data-sact="noimage">Remove</button>' : ''}</div>
-          ${t.image ? scrRow('Darken', scrRange('dim', t.dim, 0, 100, '%')) : ''}
+          ${t.image ? scrRow('Darken', scrRange('dim', t.dim, -100, 100, '%')) + '<div class="sub">Below zero lightens the picture.</div>' : ''}
           ${scrRow('Colour', `<input type="color" value="${esc(t.background)}" data-scr="background"><span class="sub">behind everything</span>`)}
         </div>
         <div class="card"><h4>Overlay picture</h4>
@@ -316,41 +316,51 @@ async function uploadVideo(file, theme) {
   finally { URL.revokeObjectURL(video.src); }
 }
 
-// ---- cropping: a frame the shape of the screen, moved and resized over the picture
+// ---- cropping: the frame is the screen; the picture is dragged and zoomed inside it.
+// Zoomed out past the edges, the theme's background colour shows.
 function openCrop(m) {
   const t = scr().themes.find((x) => x.id === m.theme); if (!t) return;
-  const aspect = (t.width / t.height) / (m.width / m.height); // crop box width/height, in picture fractions
-  const maxW = Math.min(1, aspect), maxH = maxW / aspect;     // largest screen-shaped part of the picture
-  let c = t.cropW > 0 ? { x: t.cropX, y: t.cropY, w: t.cropW, h: t.cropH } : { x: (1 - maxW) / 2, y: (1 - maxH) / 2, w: maxW, h: maxH };
-  const k = Math.min(520 / m.width, (innerHeight - 260) / m.height);
+  const aspect = (t.width / t.height) / (m.width / m.height); // frame width/height, in picture fractions
+  const fillW = Math.min(1, aspect), fillH = fillW / aspect;  // 100%: the picture just fills the screen
+  // The crop is the part of the picture the screen covers; bigger than 1 means there's room around it.
+  let c = t.cropW > 0 ? { x: t.cropX, y: t.cropY, w: t.cropW, h: t.cropH } : { x: (1 - fillW) / 2, y: (1 - fillH) / 2, w: fillW, h: fillH };
+  const frameH = Math.max(240, Math.min(520, innerHeight - 280)), frameW = Math.round(frameH * t.width / t.height);
+  const zoomNow = Math.round(fillW / c.w * 100);
   const box = $('#modal');
-  box.innerHTML = `<div class="modal-card" style="width:auto;max-width:92vw"><h2>Crop the background</h2>
-    <div class="crop-box" style="width:${Math.round(m.width * k)}px;height:${Math.round(m.height * k)}px"><img src="${m.data}" alt=""><div class="crop-rect"></div></div>
-    ${scrRow('Zoom', `<input type="range" min="100" max="500" value="${Math.round(maxW / c.w * 100)}" id="cropZoom">`)}
-    <div class="row"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Use this</button></div></div>`;
+  box.innerHTML = `<div class="modal-card" style="width:auto;min-width:380px;max-width:92vw"><h2>Crop the background</h2>
+    <div class="crop-box" style="width:${frameW}px;height:${frameH}px;background:${esc(t.background)}"><img src="${m.data}" alt=""></div>
+    ${scrRow('Zoom', `<input type="range" min="20" max="500" value="${zoomNow}" id="cropZoom"><span class="val">${zoomNow}%</span>`)}
+    <div class="row"><button class="btn" data-fit>Whole picture</button><button class="btn" data-fill>Fill screen</button>
+      <button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Use this</button></div></div>`;
   box.classList.remove('hidden');
-  const rect = box.querySelector('.crop-rect'), area = box.querySelector('.crop-box');
+  const img = box.querySelector('.crop-box img'), area = box.querySelector('.crop-box'), slider = box.querySelector('#cropZoom');
   const place = () => {
-    c.x = Math.max(0, Math.min(1 - c.w, c.x)); c.y = Math.max(0, Math.min(1 - c.h, c.y));
-    rect.style.cssText = `left:${c.x * 100}%;top:${c.y * 100}%;width:${c.w * 100}%;height:${c.h * 100}%`;
+    // Inside the picture while it covers the screen; inside the screen once it's smaller.
+    const hold = (v, size) => Math.max(Math.min(0, 1 - size), Math.min(Math.max(0, 1 - size), v));
+    c.x = hold(c.x, c.w); c.y = hold(c.y, c.h);
+    img.style.cssText = `left:${(-c.x / c.w) * 100}%;top:${(-c.y / c.h) * 100}%;width:${100 / c.w}%;height:${100 / c.h}%`;
+  };
+  const zoom = (percent) => {
+    const z = Math.max(20, Math.min(500, percent)), cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+    c.w = fillW * 100 / z; c.h = fillH * 100 / z;
+    c.x = cx - c.w / 2; c.y = cy - c.h / 2;
+    slider.value = z; slider.nextElementSibling.textContent = Math.round(z) + '%';
+    place();
   };
   place();
-  box.querySelector('#cropZoom').oninput = (ev) => {
-    const cx = c.x + c.w / 2, cy = c.y + c.h / 2;
-    c.w = maxW * 100 / ev.target.value; c.h = maxH * 100 / ev.target.value;
-    c.x = cx - c.w / 2; c.y = cy - c.h / 2; place();
-  };
+  slider.oninput = () => zoom(+slider.value);
+  area.onwheel = (ev) => { ev.preventDefault(); zoom(+slider.value * (ev.deltaY < 0 ? 1.08 : 1 / 1.08)); };
   area.onpointerdown = (ev) => {
     ev.preventDefault();
-    const r = area.getBoundingClientRect(), from = { x: ev.clientX, y: ev.clientY, cx: c.x, cy: c.y };
-    // A press outside the frame brings it there first.
-    if (ev.target !== rect) { c.x = (ev.clientX - r.left) / r.width - c.w / 2; c.y = (ev.clientY - r.top) / r.height - c.h / 2; from.cx = c.x; from.cy = c.y; place(); }
+    const from = { x: ev.clientX, y: ev.clientY, cx: c.x, cy: c.y };
     area.setPointerCapture(ev.pointerId);
-    area.onpointermove = (mv) => { c.x = from.cx + (mv.clientX - from.x) / r.width; c.y = from.cy + (mv.clientY - from.y) / r.height; place(); };
+    area.onpointermove = (mv) => { c.x = from.cx - (mv.clientX - from.x) / frameW * c.w; c.y = from.cy - (mv.clientY - from.y) / frameH * c.h; place(); };
     area.onpointerup = () => (area.onpointermove = null);
   };
   const close = () => { box.classList.add('hidden'); box.innerHTML = ''; };
   box.onclick = null; box.onkeydown = (ev) => { if (ev.key === 'Escape') close(); };
+  box.querySelector('[data-fit]').onclick = () => { zoom(Math.min(fillW, fillH) * 100); c.x = (1 - c.w) / 2; c.y = (1 - c.h) / 2; place(); };
+  box.querySelector('[data-fill]').onclick = () => { zoom(100); c.x = (1 - c.w) / 2; c.y = (1 - c.h) / 2; place(); };
   box.querySelector('[data-cancel]').onclick = close;
   box.querySelector('[data-ok]').onclick = () => { Object.assign(t, { cropX: c.x, cropY: c.y, cropW: c.w, cropH: c.h }); close(); commit(); };
 }
