@@ -42,6 +42,7 @@ const host = window.chrome?.webview;
 const send = (m) => (host ? host.postMessage(m) : mockHost(m));
 let pushTimer = 0;
 function commit({ render: r = true } = {}) {
+  pairVisual();
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => send({ cmd: 'setConfig', config: cfg }), 120);
   if (r) render();
@@ -260,11 +261,68 @@ for (const type of ['pointerup', 'pointercancel']) document.addEventListener(typ
   commit({ render: false });
 });
 
+// ---------------------------------------------------------------- visual profiles (screen + lighting)
+const activeVisual = () => cfg.visuals?.find((v) => v.id === cfg.activeVisualId);
+const currentScene = () => cfg.lighting?.scenes.find((s) => s.id === cfg.lighting.activeSceneId) ?? cfg.lighting?.scenes[0];
+const currentTheme = () => cfg.lcd?.themes.find((t) => t.id === cfg.lcd.activeThemeId) ?? cfg.lcd?.themes[0];
+
+// While a visual profile is on, whatever scene and theme you pick become its pair.
+function pairVisual() {
+  const v = cfg && activeVisual(); if (!v) return;
+  v.sceneId = currentScene()?.id ?? v.sceneId;
+  v.themeId = currentTheme()?.id ?? v.themeId;
+}
+
+function useVisual(id) {
+  const v = cfg.visuals.find((x) => x.id === id);
+  cfg.activeVisualId = v?.id ?? null;
+  if (v) {
+    if (cfg.lighting?.scenes.some((s) => s.id === v.sceneId)) cfg.lighting.activeSceneId = v.sceneId;
+    if (cfg.lcd?.themes.some((t) => t.id === v.themeId) && cfg.lcd.activeThemeId !== v.themeId) {
+      cfg.lcd.activeThemeId = v.themeId; scrSel = null; scrShot = null;
+    }
+  }
+  commit();
+}
+
+function renderVisualSel() {
+  const sel = $('#visualSel'), v = activeVisual();
+  if (sel === document.activeElement) return; // don't rebuild it under an open list
+  sel.innerHTML = `<option value="">No profile</option>` +
+    (cfg.visuals ?? []).map((x) => `<option value="${esc(x.id)}" ${x.id === v?.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') +
+    `<optgroup label="──────"><option value="+new">New from what's showing…</option>${v ? '<option value="+rename">Rename…</option><option value="+del">Delete…</option>' : ''}</optgroup>`;
+  sel.classList.toggle('on', !!v);
+}
+
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'visualSel') return;
+  const value = e.target.value, v = activeVisual();
+  e.target.blur();
+  const names = (cfg.visuals ?? []).map((x) => x.name);
+  if (value === '+new') {
+    render(); // put the list back while the question is open
+    return ask('New visual profile', uniqueName('Look', names), (name) => {
+      const made = { id: uid(), name, sceneId: currentScene()?.id ?? null, themeId: currentTheme()?.id ?? null };
+      (cfg.visuals ??= []).push(made); cfg.activeVisualId = made.id; commit();
+      toast(`“${name}” pairs the scene and screen theme you have now.`);
+    });
+  }
+  if (value === '+rename') { render(); return ask('Rename visual profile', v.name, (name) => { v.name = name; commit(); }); }
+  if (value === '+del') {
+    render();
+    return confirmBox('Delete visual profile', `Delete “${v.name}”? The scene and screen theme themselves stay.`, 'Delete', () => {
+      cfg.visuals = cfg.visuals.filter((x) => x !== v); cfg.activeVisualId = null; commit();
+    });
+  }
+  useVisual(value);
+});
+
 function render() {
   if (offline) return renderOffline();
   document.body.classList.remove('is-offline');
   if (!cfg) return;
   $('#profileName').textContent = profile().name;
+  renderVisualSel();
   $('#autoBtn').classList.toggle('on', !!cfg.auto?.enabled);
   $('#profilebar [data-act="profile-del"]').disabled = cfg.profiles.length < 2;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));

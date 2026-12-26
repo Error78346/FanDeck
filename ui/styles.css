@@ -322,6 +322,9 @@ body.is-offline #profilebar, body.is-offline #tabs { visibility: hidden; }
 .lift.up > * { box-shadow: 0 22px 40px rgba(0,0,0,.6), 0 6px 14px rgba(0,0,0,.45); }
 .lift > .sensor-group { background: var(--card); border-radius: 6px; padding: 8px 12px; }
 #tabs button { touch-action: none; }
+#visualSel { height: 30px; width: auto; max-width: 160px; margin-right: 8px; }
+#visualSel.on { border-color: var(--accent-hi); }
+@media (max-width: 1180px) { #tabs button { padding: 0 9px; } #profilebar .pb-label { display: none; } #profileBtn { min-width: 110px; } #brand { display: none; } }
 #tabs button.dragging { color: transparent; }
 #tabs button.dragging::after { display: none; }
 .lift > button { padding: 0 16px; font-size: 14px; color: #fff; background: #333; border-radius: 6px; }

@@ -174,6 +174,14 @@ public class LcdConfig
     public LcdTheme? Active => Themes.FirstOrDefault(t => t.Id == ActiveThemeId) ?? Themes.FirstOrDefault();
 }
 
+public class VisualProfile
+{
+    public string Id { get; set; } = Curve.NewId();
+    public string Name { get; set; } = "Look";
+    public string? SceneId { get; set; }
+    public string? ThemeId { get; set; }
+}
+
 public class LightZone
 {
     public string? Name { get; set; }
@@ -236,6 +244,9 @@ public class AppConfig
     public AutoSwitch Auto { get; set; } = new();
     /// <summary>Order the user dragged the UI's cards into, per group ("fans", "ports", …).</summary>
     public Dictionary<string, List<string>> CardOrder { get; set; } = new();
+    /// <summary>Visual profiles: a lighting scene and a screen theme picked together. No active one = pick each on its own.</summary>
+    public List<VisualProfile> Visuals { get; set; } = new();
+    public string? ActiveVisualId { get; set; }
     public LightingConfig Lighting { get; set; } = new();
     public LcdConfig Lcd { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>
