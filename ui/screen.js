@@ -13,7 +13,7 @@ const SCR_FORMATS = {
 };
 
 function scr() {
-  const l = (cfg.lcd ??= { enabled: false, brightness: 100, rotate: 90, defaultFont: 'Segoe UI', activeThemeId: null, themes: [] });
+  const l = (cfg.lcd ??= { enabled: true, brightness: 100, rotate: 90, defaultFont: 'Segoe UI', activeThemeId: null, themes: [] });
   if (!l.themes.length) l.themes.push(blankTheme('Theme'));
   return l;
 }

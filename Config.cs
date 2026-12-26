@@ -163,7 +163,7 @@ public class LcdTheme
 /// <summary>What the CPU cooler's little screen shows.</summary>
 public class LcdConfig
 {
-    public bool Enabled { get; set; }
+    public bool Enabled { get; set; } = true;
     public double Brightness { get; set; } = 100;
     public int Rotate { get; set; } = 90;
     public string DefaultFont { get; set; } = "Segoe UI";
