@@ -34,6 +34,7 @@ let started = false;          // the first init picks the leftmost tab
 let renaming = null;          // "fan:<id>" | "curve:<id>" while an inline rename is open
 let showAll = false;          // show hidden + unconnected headers this session
 let lightDefs = null;         // lighting zones/effects from the service's init
+let lcdDefs = null;           // what the cooler screen can show, from the service's init
 let offline = null;           // set while the FanDeck service can't be reached
 
 // ---------------------------------------------------------------- bridge
@@ -49,7 +50,7 @@ let upd = null, updManual = false;
 function onHost(m) {
   switch (m.type) {
     case 'init':
-      offline = null; cfg = m.config; hw = m.hw; env = m.env; lightDefs = m.lighting ?? null;
+      offline = null; cfg = m.config; hw = m.hw; env = m.env; lightDefs = m.lighting ?? null; lcdDefs = m.lcd ?? null;
       if (!started) { started = true; view = firstTab(); }
       render(); break;
     case 'opened': if (cfg) { view = firstTab(); renaming = null; render(); } break;
@@ -268,7 +269,7 @@ function render() {
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'view-' + view));
   renderBanners();
   orderTabs();
-  ({ controls: renderControls, curves: renderCurves, sensors: renderSensors, lighting: renderLighting, settings: renderSettings })[view]();
+  ({ controls: renderControls, curves: renderCurves, sensors: renderSensors, lighting: renderLighting, screen: renderScreen, settings: renderSettings })[view]();
   applyCardOrder();
   updateLive();
   const r = $('.rename'); if (r) { r.focus(); r.select(); }
@@ -638,6 +639,7 @@ function renderSettings() {
 // ---------------------------------------------------------------- live values
 function updateLive() {
   if (!live || !cfg) return;
+  updateScreen();
   const cpu = live.cpu;
   $('#status').innerHTML = `<span>${esc(hw.board)}</span><span>${esc(hw.superIo ?? 'no fan controller')}</span>
     <span>CPU <b>${fmt(cpu, 1)} °C</b></span><span>Profile <b>${esc(profile().name)}</b></span><span class="sp"></span>
@@ -1032,6 +1034,7 @@ if (!host) {
   onHost({ type: 'init', config: mock.cfg,
     hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps, loads },
     env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' },
+    lcd: { present: true, sensors: [{ id: 'cpu', label: 'CPU', unit: '°C' }, { id: 'gpu', label: 'GPU', unit: '°C' }, { id: 'load', label: 'CPU load', unit: '%' }] },
     lighting: {
       zones: [
         { id: 'jrainbow1', defaultName: 'JRAINBOW1', kind: 'Addressable 5V', maxLeds: 200, defaultLeds: 40, resizable: true },
@@ -1335,4 +1338,83 @@ document.addEventListener('input', (e) => {
   if (el.dataset.lfx === 'brightness') { fx.brightness = +el.value; label(el.value + '%'); return commit({ render: false }); }
   if (el.dataset.lfx === 'color') { fx.colors[+el.dataset.k] = el.value; return commit({ render: false }); }
   if (el.dataset.lopt && el.type === 'range') { (fx.options ??= {})[el.dataset.lopt] = +el.value; label(el.value); return commit({ render: false }); }
+});
+
+// ---------------------------------------------------------------- cooler screen
+function scr() { return (cfg.lcd ??= { enabled: false, layout: 'sensors', items: [], background: '#0d0f10', accent: '#22c55e', textColor: '#ffffff', image: null, dim: 35, brightness: 100, rotate: 0, prepared: true }); }
+
+function renderScreen() {
+  const el = $('#view-screen');
+  if (!lcdDefs) { el.innerHTML = '<div class="sec"><h3>Cooler screen</h3></div><div class="sub">The cooler screen needs a newer FanDeck service.</div>'; return; }
+  const l = scr(), max = l.layout === 'gauge' ? 1 : 4;
+  const select = (key, value, options) => `<select data-scr="${key}">${options.map(([v, t]) => `<option value="${v}" ${String(value) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  const sensorOptions = lcdDefs.sensors.map((s) => [s.id, `${s.label} (${s.unit})`]);
+  const slider = (key, label, value) => `<div class="field"><label>${label}</label><input type="range" min="0" max="100" value="${value}" data-scr="${key}"><span class="pct rng">${fmt(value)}%</span></div>`;
+  const colour = (key, label) => `<label class="chk"><input type="color" value="${esc(l[key])}" data-scr="${key}">${label}</label>`;
+  const readings = l.layout === 'sensors' || l.layout === 'gauge';
+  el.innerHTML = `
+    <div class="sec"><h3>Cooler screen</h3><span class="count" data-s="status"></span><span class="sp"></span>
+      <label class="sw" title="FanDeck drives the screen"><input type="checkbox" data-scr="enabled" ${l.enabled ? 'checked' : ''}><span></span></label></div>
+    <div class="light-warn" data-s="warn"></div>
+    <div class="screen-cols">
+      <div class="card screen-preview"><img data-s="preview" alt="What the screen shows"><div class="sub">Live preview</div></div>
+      <div class="card set-card screen-opts">
+        <div class="set-row"><span class="lbl">Layout</span>${select('layout', l.layout, [['sensors', 'Sensor readings'], ['gauge', 'One big gauge'], ['clock', 'Clock'], ['picture', 'Picture or GIF only']])}</div>
+        ${readings ? l.items.slice(0, max).map((it, i) => `<div class="screen-item" data-item="${i}">${select('sensor', it.sensor, sensorOptions)}
+            <input type="text" maxlength="24" placeholder="Label" value="${esc(it.label ?? '')}" data-scr="label">
+            <button class="icon-btn danger" data-sact="del" title="Remove">${ICON.trash}</button></div>`).join('')
+          + (l.items.length < max ? `<button class="btn sm" data-sact="add">${ICON.plus} Add reading</button>` : '') : ''}
+        <div class="set-row"><span class="lbl">Picture or GIF<span class="sub">up to 8 MB, behind any layout</span></span>
+          <span class="screen-file"><label class="btn">Choose…<input type="file" accept="image/png,image/jpeg,image/gif,image/bmp" data-scr="file" hidden></label>
+          ${l.image ? '<button class="btn" data-sact="noimage">Remove</button>' : ''}</span></div>
+        ${l.image && l.layout !== 'picture' ? slider('dim', 'Darken', l.dim) : ''}
+        <div class="screen-colours">${colour('background', 'Background')}${colour('accent', 'Accent')}${colour('textColor', 'Text')}</div>
+        ${slider('brightness', 'Bright', l.brightness)}
+        <div class="set-row"><span class="lbl">Rotation<span class="sub">if it's sideways or upside down on your cooler</span></span>${select('rotate', l.rotate, [[0, '0°'], [90, '90°'], [180, '180°'], [270, '270°']])}</div>
+      </div>
+    </div>`;
+  updateScreen();
+}
+
+function updateScreen() {
+  const L = live?.lcd, st = $('[data-s=status]'); if (!st || !cfg) return;
+  if (!L) { st.textContent = ''; return; }
+  st.textContent = !scr().enabled ? 'off: TRCC or the cooler logo has the screen'
+    : L.connected ? `running · ${L.width}×${L.height} (type ${L.pm}.${L.sub})` : L.status;
+  const img = $('[data-s=preview]');
+  if (img && L.preview && img.getAttribute('src') !== L.preview) img.src = L.preview;
+  const warn = $('[data-s=warn]');
+  const text = !lcdDefs.present ? 'No cooler screen found on USB.'
+    : L.trccRunning && scr().enabled ? 'TRCC is running and has the screen. Quit it from the tray and switch off its start-with-Windows option; FanDeck takes over by itself.' : '';
+  if (warn.dataset.text !== text) { warn.dataset.text = text; warn.innerHTML = text ? `<div class="banner">${ICON.warn}<span>${text}</span></div>` : ''; }
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sact]'); if (!b) return;
+  const l = scr();
+  if (b.dataset.sact === 'add') l.items.push({ sensor: lcdDefs.sensors[0]?.id ?? '', label: null });
+  if (b.dataset.sact === 'del') l.items.splice(+b.closest('[data-item]').dataset.item, 1);
+  if (b.dataset.sact === 'noimage') l.image = null;
+  commit();
+});
+document.addEventListener('change', (e) => {
+  const el = e.target, key = el.dataset?.scr; if (!key) return;
+  const l = scr(), item = el.closest('[data-item]');
+  if (key === 'file') {
+    const file = el.files[0]; if (!file) return;
+    if (file.size > 8 * 1024 * 1024) return toast('That file is over 8 MB.', true);
+    const reader = new FileReader();
+    reader.onload = () => send({ cmd: 'lcdImage', data: reader.result.slice(reader.result.indexOf(',') + 1) });
+    return reader.readAsDataURL(file);
+  }
+  if (key === 'sensor') { l.items[+item.dataset.item].sensor = el.value; return commit(); }
+  if (key === 'label') { l.items[+item.dataset.item].label = el.value.trim() || null; return commit({ render: false }); }
+  if (key === 'enabled') { l.enabled = el.checked; return commit(); }
+  if (key === 'layout') { l.layout = el.value; return commit(); }
+  if (key === 'rotate') { l.rotate = +el.value; return commit({ render: false }); }
+});
+document.addEventListener('input', (e) => {
+  const el = e.target, key = el.dataset?.scr;
+  if (['dim', 'brightness'].includes(key)) { scr()[key] = +el.value; el.nextElementSibling.textContent = el.value + '%'; return commit({ render: false }); }
+  if (['background', 'accent', 'textColor'].includes(key)) { scr()[key] = el.value; return commit({ render: false }); }
 });

@@ -114,6 +114,33 @@ public class AutoSwitch
 }
 
 /// <summary>One RGB header/zone: the user's name for it and how many LEDs are on it.</summary>
+/// <summary>One reading on the cooler screen.</summary>
+public class LcdItem
+{
+    public string Sensor { get; set; } = "";
+    public string? Label { get; set; }
+}
+
+/// <summary>What the CPU cooler's little screen shows.</summary>
+public class LcdConfig
+{
+    public bool Enabled { get; set; }
+    /// <summary>"sensors", "gauge", "clock" or "picture".</summary>
+    public string Layout { get; set; } = "sensors";
+    public List<LcdItem> Items { get; set; } = new();
+    public string Background { get; set; } = "#0d0f10";
+    public string Accent { get; set; } = "#22c55e";
+    public string TextColor { get; set; } = "#ffffff";
+    /// <summary>File name of the background picture or GIF in the lcd folder.</summary>
+    public string? Image { get; set; }
+    /// <summary>How much to darken the picture behind the readings, %.</summary>
+    public double Dim { get; set; } = 35;
+    public double Brightness { get; set; } = 100;
+    public int Rotate { get; set; }
+    /// <summary>Set once the default readings have been filled in.</summary>
+    public bool Prepared { get; set; }
+}
+
 public class LightZone
 {
     public string? Name { get; set; }
@@ -177,6 +204,7 @@ public class AppConfig
     /// <summary>Order the user dragged the UI's cards into, per group ("fans", "ports", …).</summary>
     public Dictionary<string, List<string>> CardOrder { get; set; } = new();
     public LightingConfig Lighting { get; set; } = new();
+    public LcdConfig Lcd { get; set; } = new();
     /// <summary>Any CPU temperature at or above this forces every managed fan to 100%.</summary>
     public float PanicTemp { get; set; } = 90;
     /// <summary>Profile to switch to (and turn Auto off) at PanicTemp, instead of forcing every fan to 100%. Null = 100%.</summary>

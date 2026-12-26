@@ -188,10 +188,12 @@ static class Hid
     static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, int size, out int required, IntPtr devInfo);
     [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
 
-    public static List<string> DevicePaths()
+    /// <summary>Device paths for an interface class (default: HID).</summary>
+    public static List<string> DevicePaths(Guid? interfaceClass = null)
     {
         var list = new List<string>();
         HidD_GetHidGuid(out var guid);
+        if (interfaceClass is Guid wanted) guid = wanted;
         var set = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
         if (set == IntPtr.Zero || set == new IntPtr(-1)) return list;
         try

@@ -32,6 +32,7 @@ public sealed class Engine : IDisposable
     float _autoHeld;
     string? _autoReason;
     LightingEngine? _light;
+    LcdEngine? _lcd;
     bool _openRgbRunning;
 
     public Engine()
@@ -39,6 +40,37 @@ public sealed class Engine : IDisposable
         _hw = new HardwareService();
         _cfg = AppConfig.Load(_hw);
         SetUpLighting();
+        SetUpLcd();
+    }
+
+    /// <summary>Start the screen settings off with CPU and GPU temperature and load.</summary>
+    void SetUpLcd()
+    {
+        var lcd = _cfg.Lcd ??= new LcdConfig();
+        if (lcd.Prepared) return;
+        lcd.Prepared = true;
+        void Add(string? id, string label) { if (id != null) lcd.Items.Add(new LcdItem { Sensor = id, Label = label }); }
+        bool Gpu(TempSource t) => t.Sensor.Hardware.HardwareType.ToString().StartsWith("Gpu");
+        bool Cpu(TempSource t) => t.Sensor.Hardware.HardwareType.ToString() == "Cpu";
+        Add(_hw.CpuTemp?.Id, "CPU");
+        Add(_hw.Temps.FirstOrDefault(Gpu)?.Id, "GPU");
+        Add(_hw.Loads.FirstOrDefault(l => Cpu(l) && l.Sensor.Name.StartsWith("CPU Total"))?.Id, "CPU load");
+        Add((_hw.Loads.FirstOrDefault(l => Gpu(l) && l.Sensor.Name == "D3D 3D") ?? _hw.Loads.FirstOrDefault(Gpu))?.Id, "GPU load");
+        MarkDirty();
+    }
+
+    /// <summary>Everything the screen can show, read under the lock the control loop uses.</summary>
+    List<LcdReading> LcdReadings()
+    {
+        lock (_lock)
+        {
+            var list = new List<LcdReading>();
+            list.AddRange(_hw.Temps.Select(t => new LcdReading(t.Id, t.Label, "°C", t.Sensor.Value, 100)));
+            list.AddRange(_hw.Loads.Select(t => new LcdReading(t.Id, t.Label, "%", t.Sensor.Value, 100)));
+            list.AddRange(_hw.Fans.Where(f => f.Rpm != null).Select(f => new LcdReading("rpm:" + f.Id,
+                _cfg.FanNames.TryGetValue(f.Id, out var name) ? name : f.DefaultName, "RPM", f.Rpm!.Value, 2500)));
+            return list;
+        }
     }
 
     /// <summary>First run with lighting: adopt the user's OpenRGB effect profiles, or start with a rainbow.</summary>
@@ -57,12 +89,14 @@ public sealed class Engine : IDisposable
     }
 
     /// <summary>Back from sleep/hibernation: the RGB controller lost power, so re-arm it.</summary>
-    public void OnResume() => _light?.Reinit();
+    public void OnResume() { _light?.Reinit(); _lcd?.Reinit(); }
 
     public void Start()
     {
         _light = new LightingEngine(() => _cfg);
         _light.Start();
+        _lcd = new LcdEngine(() => _cfg.Lcd, LcdReadings, () => ClientCount > 0);
+        _lcd.Start();
         _timer = new System.Threading.Timer(_ => Tick(), null, 0, 1000);
         _ = AcceptLoop(_cts.Token);
     }
@@ -179,6 +213,11 @@ public sealed class Engine : IDisposable
             configPath = AppConfig.FilePath,
             service = true,
         },
+        lcd = new
+        {
+            present = LcdPanel.Present(),
+            sensors = LcdReadings().Select(r => new { id = r.Id, label = r.Label, unit = r.Unit }),
+        },
         lighting = new
         {
             zones = LightingEngine.ZoneDefs,
@@ -213,6 +252,17 @@ public sealed class Engine : IDisposable
             recoveries = _light.Recoveries,
             openRgbRunning = _openRgbRunning,
             frame = _light.LastFrame,
+        },
+        lcd = _lcd == null ? null : new
+        {
+            connected = _lcd.Connected,
+            status = _lcd.Status,
+            trccRunning = _lcd.TrccRunning,
+            width = _lcd.Width,
+            height = _lcd.Height,
+            pm = _lcd.Pm,
+            sub = _lcd.Sub,
+            preview = _lcd.Preview,
         },
         autoPending = _autoCandidate == null ? null : _cfg.Profiles.FirstOrDefault(p => p.Id == _autoCandidate)?.Name,
         curves = _hw.CurveValues,
@@ -252,6 +302,15 @@ public sealed class Engine : IDisposable
                         Broadcast(new { type = "config", config = _cfg });
                     }
                     break;
+                case "lcdImage":
+                {
+                    var name = LcdEngine.SaveImage((string?)m!["data"] ?? "");
+                    if (name == null) { from.Send(Json(new { type = "toast", message = "That file couldn't be used. Pick a picture or GIF under 8 MB." })); break; }
+                    _cfg.Lcd.Image = name;
+                    MarkDirty();
+                    Broadcast(new { type = "config", config = _cfg });
+                    break;
+                }
                 case "importOpenRgb":
                 {
                     var skipped = new List<string>();
@@ -388,6 +447,7 @@ public sealed class Engine : IDisposable
         _cts.Cancel();
         _timer?.Dispose();
         _light?.Dispose(); // lights keep their last frame
+        _lcd?.Dispose();
         lock (_lock)
         {
             if (_dirty) TrySave();
