@@ -43,20 +43,72 @@ public sealed class Engine : IDisposable
         SetUpLcd();
     }
 
-    /// <summary>Start the screen settings off with CPU and GPU temperature and load.</summary>
+    /// <summary>First run of the screen editor: bring over TRCC's themes, else make a simple one.</summary>
     void SetUpLcd()
     {
         var lcd = _cfg.Lcd ??= new LcdConfig();
-        if (lcd.Prepared) return;
-        lcd.Prepared = true;
-        void Add(string? id, string label) { if (id != null) lcd.Items.Add(new LcdItem { Sensor = id, Label = label }); }
-        bool Gpu(TempSource t) => t.Sensor.Hardware.HardwareType.ToString().StartsWith("Gpu");
-        bool Cpu(TempSource t) => t.Sensor.Hardware.HardwareType.ToString() == "Cpu";
-        Add(_hw.CpuTemp?.Id, "CPU");
-        Add(_hw.Temps.FirstOrDefault(Gpu)?.Id, "GPU");
-        Add(_hw.Loads.FirstOrDefault(l => Cpu(l) && l.Sensor.Name.StartsWith("CPU Total"))?.Id, "CPU load");
-        Add((_hw.Loads.FirstOrDefault(l => Gpu(l) && l.Sensor.Name == "D3D 3D") ?? _hw.Loads.FirstOrDefault(Gpu))?.Id, "GPU load");
+        if (lcd.Themes.Count > 0) return;
+        try { TrccImport.Run(lcd, TrccSensor); } catch { }
+        if (lcd.Themes.Count == 0) lcd.Themes.Add(DefaultTheme());
+        lcd.ActiveThemeId ??= lcd.Themes[0].Id;
         MarkDirty();
+    }
+
+    LcdTheme DefaultTheme()
+    {
+        var theme = new LcdTheme { Name = "Stats" };
+        int row = 0;
+        foreach (var (label, main, sub) in new[] { ("CPU", 0, 1), ("GPU", 1, 1), ("CPU load", 0, 2), ("GPU load", 1, 2) })
+        {
+            if (TrccSensor(main, sub) is not string id) continue;
+            double y = 140 + row++ * 190;
+            theme.Elements.Add(new LcdElement { Type = "text", Text = label, X = 240, Y = y - 60, Size = 34, Color = "#22c55e" });
+            theme.Elements.Add(new LcdElement { Type = "sensor", Sensor = id, X = 240, Y = y + 20, Size = 100, Bold = true });
+        }
+        return theme;
+    }
+
+    /// <summary>The sensor matching TRCC's (category, metric) codes.</summary>
+    string? TrccSensor(int main, int sub)
+    {
+        static string Kind(TempSource t) => t.Sensor.Hardware.HardwareType.ToString();
+        string? Of(IEnumerable<TempSource> list, string kind, string type, params string[] names)
+        {
+            var mine = list.Where(t => Kind(t).StartsWith(kind) && t.Sensor.SensorType.ToString() == type).ToList();
+            foreach (var n in names)
+                if (mine.FirstOrDefault(t => t.Sensor.Name.Contains(n, StringComparison.OrdinalIgnoreCase)) is { } hit) return hit.Id;
+            return mine.FirstOrDefault()?.Id;
+        }
+        string? Fan(Func<FanChannel, bool> pick, int skip = 0) =>
+            _hw.Fans.Where(f => f.Rpm != null && pick(f)).Skip(skip).FirstOrDefault() is { } fan ? "rpm:" + fan.Id : null;
+        return (main, sub) switch
+        {
+            (0, 1) => _hw.CpuTemp?.Id,
+            (0, 2) => Of(_hw.Loads, "Cpu", "Load", "Total"),
+            (0, 3) => Of(_hw.Extras, "Cpu", "Clock", "Core #1"),
+            (0, 4) => Of(_hw.Extras, "Cpu", "Power", "Package"),
+            (1, 1) => Of(_hw.Temps, "Gpu", "Temperature", "Core"),
+            (1, 2) => Of(_hw.Loads, "Gpu", "Load", "D3D 3D"),
+            (1, 3) => Of(_hw.Extras, "Gpu", "Clock", "Core"),
+            (1, 4) => Of(_hw.Extras, "Gpu", "Power", "Package", "Core"),
+            (2, 1) => Of(_hw.Temps, "Memory", "Temperature"),
+            (2, 2) => Of(_hw.Loads, "Memory", "Load", "Memory"),
+            (2, 3) => Of(_hw.Extras, "Memory", "Clock"),
+            (2, 4) => Of(_hw.Extras, "Memory", "Data", "Available"),
+            (3, 1) => Of(_hw.Temps, "Storage", "Temperature"),
+            (3, 2) => Of(_hw.Loads, "Storage", "Load", "Total Activity"),
+            (3, 3) => Of(_hw.Extras, "Storage", "Throughput", "Read"),
+            (3, 4) => Of(_hw.Extras, "Storage", "Throughput", "Write"),
+            (4, 1) => Of(_hw.Extras, "Network", "Throughput", "Upload"),
+            (4, 2) => Of(_hw.Extras, "Network", "Throughput", "Download"),
+            (4, 3) => Of(_hw.Extras, "Network", "Data", "Uploaded"),
+            (4, 4) => Of(_hw.Extras, "Network", "Data", "Downloaded"),
+            (5, 1) => Fan(f => f.Control.Name.Contains("CPU")),
+            (5, 2) => Fan(f => f.IsGpu),
+            (5, 3) => Fan(f => !f.IsGpu && !f.Control.Name.Contains("CPU")),
+            (5, 4) => Fan(f => !f.IsGpu && !f.Control.Name.Contains("CPU"), 1),
+            _ => null,
+        };
     }
 
     /// <summary>Everything the screen can show, read under the lock the control loop uses.</summary>
@@ -69,6 +121,18 @@ public sealed class Engine : IDisposable
             list.AddRange(_hw.Loads.Select(t => new LcdReading(t.Id, t.Label, "%", t.Sensor.Value, 100)));
             list.AddRange(_hw.Fans.Where(f => f.Rpm != null).Select(f => new LcdReading("rpm:" + f.Id,
                 _cfg.FanNames.TryGetValue(f.Id, out var name) ? name : f.DefaultName, "RPM", f.Rpm!.Value, 2500)));
+            foreach (var x in _hw.Extras)
+            {
+                var v = x.Sensor.Value;
+                list.Add(x.Sensor.SensorType.ToString() switch
+                {
+                    "Clock" => new LcdReading(x.Id, x.Label, "MHz", v, 5000),
+                    "Power" => new LcdReading(x.Id, x.Label, "W", v, 150),
+                    "Throughput" => new LcdReading(x.Id, x.Label, "KB/s", v / 1024, 100_000),
+                    "Data" => new LcdReading(x.Id, x.Label, "MB", v * 1024, 32768),
+                    _ => new LcdReading(x.Id, x.Label, "MB", v, 8192),
+                });
+            }
             return list;
         }
     }
@@ -95,7 +159,8 @@ public sealed class Engine : IDisposable
     {
         _light = new LightingEngine(() => _cfg);
         _light.Start();
-        _lcd = new LcdEngine(() => _cfg.Lcd, LcdReadings, () => ClientCount > 0);
+        _lcd = new LcdEngine(() => _cfg.Lcd, LcdReadings, () => ClientCount > 0,
+            (preview, w, h, boxes) => Broadcast(new { type = "lcdPreview", preview, width = w, height = h, boxes }));
         _lcd.Start();
         _timer = new System.Threading.Timer(_ => Tick(), null, 0, 1000);
         _ = AcceptLoop(_cts.Token);
@@ -217,6 +282,8 @@ public sealed class Engine : IDisposable
         {
             present = LcdPanel.Present(),
             sensors = LcdReadings().Select(r => new { id = r.Id, label = r.Label, unit = r.Unit }),
+            fonts = LcdEngine.Fonts(),
+            trccFound = TrccImport.Folder() != null,
         },
         lighting = new
         {
@@ -262,7 +329,6 @@ public sealed class Engine : IDisposable
             height = _lcd.Height,
             pm = _lcd.Pm,
             sub = _lcd.Sub,
-            preview = _lcd.Preview,
         },
         autoPending = _autoCandidate == null ? null : _cfg.Profiles.FirstOrDefault(p => p.Id == _autoCandidate)?.Name,
         curves = _hw.CurveValues,
@@ -288,6 +354,7 @@ public sealed class Engine : IDisposable
                     {
                         if (next.Profiles.All(p => p.Id != next.ActiveProfileId)) next.ActiveProfileId = next.Profiles[0].Id;
                         _cfg = next; MarkDirty();
+                        _lcd?.Poke();
                         Broadcast(new { type = "config", config = _cfg }, except: from);
                     }
                     break;
@@ -302,13 +369,33 @@ public sealed class Engine : IDisposable
                         Broadcast(new { type = "config", config = _cfg });
                     }
                     break;
-                case "lcdImage":
+                case "lcdUpload":
                 {
-                    var name = LcdEngine.SaveImage((string?)m!["data"] ?? "");
+                    bool mask = (string?)m!["kind"] == "mask";
+                    var name = LcdAssets.SaveImage((string?)m!["data"] ?? "", mask, _cfg.Lcd);
                     if (name == null) { from.Send(Json(new { type = "toast", message = "That file couldn't be used. Pick a picture or GIF under 8 MB." })); break; }
-                    _cfg.Lcd.Image = name;
-                    MarkDirty();
-                    Broadcast(new { type = "config", config = _cfg });
+                    ApplyAsset((string?)m!["theme"], name, mask);
+                    break;
+                }
+                case "lcdFrames":
+                {
+                    var name = LcdAssets.AddFrame((int?)m!["index"] ?? 0, (int?)m!["total"] ?? 0, (int?)m!["delay"] ?? 83, (string?)m!["data"] ?? "", _cfg.Lcd);
+                    if (name != null) ApplyAsset((string?)m!["theme"], name, false);
+                    break;
+                }
+                case "lcdSource":
+                {
+                    var theme = _cfg.Lcd.Themes.FirstOrDefault(t => t.Id == (string?)m!["theme"]);
+                    if (LcdAssets.Source(theme?.Image) is { } src)
+                        from.Send(Json(new { type = "lcdSource", theme = theme!.Id, data = src.Data, width = src.Width, height = src.Height }));
+                    break;
+                }
+                case "lcdImport":
+                {
+                    int n = 0;
+                    try { n = TrccImport.Run(_cfg.Lcd, TrccSensor); } catch { }
+                    if (n > 0) { MarkDirty(); _lcd?.Poke(); Broadcast(new { type = "config", config = _cfg }); }
+                    from.Send(Json(new { type = "toast", message = n > 0 ? $"Imported {n} TRCC theme{(n == 1 ? "" : "s")}." : "No TRCC themes of your own found." }));
                     break;
                 }
                 case "importOpenRgb":
@@ -331,6 +418,17 @@ public sealed class Engine : IDisposable
                     break;
             }
         }
+    }
+
+    void ApplyAsset(string? themeId, string name, bool mask)
+    {
+        var theme = _cfg.Lcd.Themes.FirstOrDefault(t => t.Id == themeId) ?? _cfg.Lcd.Active;
+        if (theme == null) return;
+        if (mask) { theme.Mask = name; theme.MaskOn = true; theme.MaskX = theme.Width / 2.0; theme.MaskY = theme.Height / 2.0; }
+        else { theme.Image = name; theme.CropX = theme.CropY = theme.CropW = theme.CropH = 0; }
+        MarkDirty();
+        _lcd?.Poke();
+        Broadcast(new { type = "config", config = _cfg });
     }
 
     // --- pipe server -------------------------------------------------------------

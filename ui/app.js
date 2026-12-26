@@ -55,6 +55,8 @@ function onHost(m) {
       render(); break;
     case 'opened': if (cfg) { view = firstTab(); renaming = null; render(); } break;
     case 'toast': toast(m.message); break;
+    case 'lcdPreview': onScreenPreview(m); break;
+    case 'lcdSource': openCrop(m); break;
     case 'offline': offline = m; render(); break;
     case 'config': cfg = m.config; render(); break;
     case 'live': {
@@ -1028,13 +1030,17 @@ if (!host) {
   const lightingCfg = { enabled: true, brightness: 100, zones: { jrainbow1: { name: 'Case strip', ledCount: 52, reverse: false }, jrainbow2: { name: null, ledCount: 8, reverse: false } },
     scenes: [greenScene, { id: uid(), name: 'Rainbow', effects: [{ id: uid(), effect: 'RainbowWave', enabled: true, zones: ['jrainbow1', 'jrainbow2'], speed: 25, brightness: 100, colors: [], randomColors: false, options: {} }] }],
     activeSceneId: greenScene.id, imported: true };
-  mock = { cfg: { version: 2, profiles, lighting: lightingCfg, activeProfileId: profiles[1].id, fanNames: {}, fanMeta: {
+  const el = (type, x, y, size, extra = {}) => ({ id: uid(), type, x, y, size, font: null, bold: false, italic: false, color: '#ffffff', text: null, sensor: null, format: null, showUnit: true, ...extra });
+  const theme = { id: uid(), name: 'Wall-E', width: 480, height: 854, background: '#10384f', image: null, cropX: 0, cropY: 0, cropW: 0, cropH: 0, dim: 0, mask: null, maskOn: false, maskX: 240, maskY: 427, shadow: false,
+    elements: [el('time', 391, 33, 64, { color: '#000000', format: 'HH:mm' }), el('date', 342, 90, 48, { color: '#000000', format: 'yyyy/MM/dd' }), el('text', 60, 710, 43, { text: 'CPU' }), el('sensor', 64, 770, 43, { sensor: 'load' }), el('sensor', 64, 820, 43, { sensor: 'cpu' })] };
+  const lcdCfg = { enabled: false, brightness: 100, rotate: 90, defaultFont: 'Microsoft YaHei', activeThemeId: theme.id, themes: [theme] };
+  mock = { cfg: { version: 2, profiles, lcd: lcdCfg, lighting: lightingCfg, activeProfileId: profiles[1].id, fanNames: {}, fanMeta: {
     [`${sio}/control/2`]: { role: 'Exhaust', count: 2, note: '2x top fans' }, [`${sio}/control/3`]: { role: 'Exhaust', count: 1, note: null },
     [`${sio}/control/4`]: { role: 'Intake', count: 2, note: '2x bottom fans' } }, hiddenFans: [], hideUnconnected: true, panicTemp: 90, rampDownPerSec: 3, rampUpPerSec: 15 }, t: 0 };
   onHost({ type: 'init', config: mock.cfg,
     hw: { board: 'MSI B550M PRO-VDH WIFI (MS-7C95) — demo data', superIo: 'Nuvoton NCT6687D', cpuTempId: cpuId, fans, temps, loads },
     env: { pawnIo: true, conflicts: ['MSI_Center_Service'], startup: false, version: 'demo', configPath: '%APPDATA%\\FanDeck\\config.json' },
-    lcd: { present: true, sensors: [{ id: 'cpu', label: 'CPU', unit: '°C' }, { id: 'gpu', label: 'GPU', unit: '°C' }, { id: 'load', label: 'CPU load', unit: '%' }] },
+    lcd: { present: true, trccFound: true, fonts: ['Segoe UI', 'Microsoft YaHei', 'Arial', 'Consolas'], sensors: [{ id: 'cpu', label: 'CPU', unit: '°C' }, { id: 'gpu', label: 'GPU', unit: '°C' }, { id: 'load', label: 'CPU load', unit: '%' }] },
     lighting: {
       zones: [
         { id: 'jrainbow1', defaultName: 'JRAINBOW1', kind: 'Addressable 5V', maxLeds: 200, defaultLeds: 40, resizable: true },
@@ -1338,83 +1344,4 @@ document.addEventListener('input', (e) => {
   if (el.dataset.lfx === 'brightness') { fx.brightness = +el.value; label(el.value + '%'); return commit({ render: false }); }
   if (el.dataset.lfx === 'color') { fx.colors[+el.dataset.k] = el.value; return commit({ render: false }); }
   if (el.dataset.lopt && el.type === 'range') { (fx.options ??= {})[el.dataset.lopt] = +el.value; label(el.value); return commit({ render: false }); }
-});
-
-// ---------------------------------------------------------------- cooler screen
-function scr() { return (cfg.lcd ??= { enabled: false, layout: 'sensors', items: [], background: '#0d0f10', accent: '#22c55e', textColor: '#ffffff', image: null, dim: 35, brightness: 100, rotate: 0, prepared: true }); }
-
-function renderScreen() {
-  const el = $('#view-screen');
-  if (!lcdDefs) { el.innerHTML = '<div class="sec"><h3>Cooler screen</h3></div><div class="sub">The cooler screen needs a newer FanDeck service.</div>'; return; }
-  const l = scr(), max = l.layout === 'gauge' ? 1 : 4;
-  const select = (key, value, options) => `<select data-scr="${key}">${options.map(([v, t]) => `<option value="${v}" ${String(value) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
-  const sensorOptions = lcdDefs.sensors.map((s) => [s.id, `${s.label} (${s.unit})`]);
-  const slider = (key, label, value) => `<div class="field"><label>${label}</label><input type="range" min="0" max="100" value="${value}" data-scr="${key}"><span class="pct rng">${fmt(value)}%</span></div>`;
-  const colour = (key, label) => `<label class="chk"><input type="color" value="${esc(l[key])}" data-scr="${key}">${label}</label>`;
-  const readings = l.layout === 'sensors' || l.layout === 'gauge';
-  el.innerHTML = `
-    <div class="sec"><h3>Cooler screen</h3><span class="count" data-s="status"></span><span class="sp"></span>
-      <label class="sw" title="FanDeck drives the screen"><input type="checkbox" data-scr="enabled" ${l.enabled ? 'checked' : ''}><span></span></label></div>
-    <div class="light-warn" data-s="warn"></div>
-    <div class="screen-cols">
-      <div class="card screen-preview"><img data-s="preview" alt="What the screen shows"><div class="sub">Live preview</div></div>
-      <div class="card set-card screen-opts">
-        <div class="set-row"><span class="lbl">Layout</span>${select('layout', l.layout, [['sensors', 'Sensor readings'], ['gauge', 'One big gauge'], ['clock', 'Clock'], ['picture', 'Picture or GIF only']])}</div>
-        ${readings ? l.items.slice(0, max).map((it, i) => `<div class="screen-item" data-item="${i}">${select('sensor', it.sensor, sensorOptions)}
-            <input type="text" maxlength="24" placeholder="Label" value="${esc(it.label ?? '')}" data-scr="label">
-            <button class="icon-btn danger" data-sact="del" title="Remove">${ICON.trash}</button></div>`).join('')
-          + (l.items.length < max ? `<button class="btn sm" data-sact="add">${ICON.plus} Add reading</button>` : '') : ''}
-        <div class="set-row"><span class="lbl">Picture or GIF<span class="sub">up to 8 MB, behind any layout</span></span>
-          <span class="screen-file"><label class="btn">Choose…<input type="file" accept="image/png,image/jpeg,image/gif,image/bmp" data-scr="file" hidden></label>
-          ${l.image ? '<button class="btn" data-sact="noimage">Remove</button>' : ''}</span></div>
-        ${l.image && l.layout !== 'picture' ? slider('dim', 'Darken', l.dim) : ''}
-        <div class="screen-colours">${colour('background', 'Background')}${colour('accent', 'Accent')}${colour('textColor', 'Text')}</div>
-        ${slider('brightness', 'Bright', l.brightness)}
-        <div class="set-row"><span class="lbl">Rotation<span class="sub">if it's sideways or upside down on your cooler</span></span>${select('rotate', l.rotate, [[0, '0°'], [90, '90°'], [180, '180°'], [270, '270°']])}</div>
-      </div>
-    </div>`;
-  updateScreen();
-}
-
-function updateScreen() {
-  const L = live?.lcd, st = $('[data-s=status]'); if (!st || !cfg) return;
-  if (!L) { st.textContent = ''; return; }
-  st.textContent = !scr().enabled ? 'off: TRCC or the cooler logo has the screen'
-    : L.connected ? `running · ${L.width}×${L.height} (type ${L.pm}.${L.sub})` : L.status;
-  const img = $('[data-s=preview]');
-  if (img && L.preview && img.getAttribute('src') !== L.preview) img.src = L.preview;
-  const warn = $('[data-s=warn]');
-  const text = !lcdDefs.present ? 'No cooler screen found on USB.'
-    : L.trccRunning && scr().enabled ? 'TRCC is running and has the screen. Quit it from the tray and switch off its start-with-Windows option; FanDeck takes over by itself.' : '';
-  if (warn.dataset.text !== text) { warn.dataset.text = text; warn.innerHTML = text ? `<div class="banner">${ICON.warn}<span>${text}</span></div>` : ''; }
-}
-
-document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-sact]'); if (!b) return;
-  const l = scr();
-  if (b.dataset.sact === 'add') l.items.push({ sensor: lcdDefs.sensors[0]?.id ?? '', label: null });
-  if (b.dataset.sact === 'del') l.items.splice(+b.closest('[data-item]').dataset.item, 1);
-  if (b.dataset.sact === 'noimage') l.image = null;
-  commit();
-});
-document.addEventListener('change', (e) => {
-  const el = e.target, key = el.dataset?.scr; if (!key) return;
-  const l = scr(), item = el.closest('[data-item]');
-  if (key === 'file') {
-    const file = el.files[0]; if (!file) return;
-    if (file.size > 8 * 1024 * 1024) return toast('That file is over 8 MB.', true);
-    const reader = new FileReader();
-    reader.onload = () => send({ cmd: 'lcdImage', data: reader.result.slice(reader.result.indexOf(',') + 1) });
-    return reader.readAsDataURL(file);
-  }
-  if (key === 'sensor') { l.items[+item.dataset.item].sensor = el.value; return commit(); }
-  if (key === 'label') { l.items[+item.dataset.item].label = el.value.trim() || null; return commit({ render: false }); }
-  if (key === 'enabled') { l.enabled = el.checked; return commit(); }
-  if (key === 'layout') { l.layout = el.value; return commit(); }
-  if (key === 'rotate') { l.rotate = +el.value; return commit({ render: false }); }
-});
-document.addEventListener('input', (e) => {
-  const el = e.target, key = el.dataset?.scr;
-  if (['dim', 'brightness'].includes(key)) { scr()[key] = +el.value; el.nextElementSibling.textContent = el.value + '%'; return commit({ render: false }); }
-  if (['background', 'accent', 'textColor'].includes(key)) { scr()[key] = el.value; return commit({ render: false }); }
 });

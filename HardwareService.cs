@@ -26,6 +26,8 @@ public sealed class HardwareService : IDisposable
     public List<TempSource> Temps { get; } = new();
     /// <summary>Load (%) sensors used for automatic profile switching: CPU, GPU, drives, memory.</summary>
     public List<TempSource> Loads { get; } = new();
+    /// <summary>Clocks, power, memory and transfer rates: only the cooler screen shows these.</summary>
+    public List<TempSource> Extras { get; } = new();
     public string BoardName { get; private set; } = "?";
     public string? SuperIoName { get; private set; }
     public bool Panic { get; private set; }
@@ -56,6 +58,7 @@ public sealed class HardwareService : IDisposable
         IsGpuEnabled = true,
         IsStorageEnabled = true,
         IsMemoryEnabled = true,
+        IsNetworkEnabled = true,
     };
 
     static bool HasSuperIo(Computer pc) =>
@@ -98,6 +101,9 @@ public sealed class HardwareService : IDisposable
                 Temps.Add(new TempSource(t.Identifier.ToString(), $"{hw.Name} › {t.Name}", hw.Name, t));
             foreach (var l in hw.Sensors.Where(s => s.SensorType == SensorType.Load && UsefulLoad(s)))
                 Loads.Add(new TempSource(l.Identifier.ToString(), $"{hw.Name} › {l.Name}", hw.Name, l));
+            foreach (var x in hw.Sensors.Where(s => s.SensorType is SensorType.Clock or SensorType.Power
+                         or SensorType.Data or SensorType.SmallData or SensorType.Throughput))
+                Extras.Add(new TempSource(x.Identifier.ToString(), $"{hw.Name} › {x.Name}", hw.Name, x));
         }
     }
 

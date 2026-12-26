@@ -2,20 +2,107 @@ using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Globalization;
 
 namespace FanDeck;
 
 /// <summary>One number the cooler screen can show.</summary>
 public record LcdReading(string Id, string Label, string Unit, float? Value, float Max);
 
+/// <summary>The pictures themes use. All file names are ours: nothing from outside is ever a path.</summary>
+public static class LcdAssets
+{
+    const int MaxImageBytes = 8 * 1024 * 1024, MaxFrames = 120;
+    static readonly List<byte[]> Incoming = new();
+
+    public static string Folder => Path.Combine(AppConfig.FolderPath, "lcd");
+
+    /// <summary>A stored asset's full path; only the file name of what we're given is used.</summary>
+    public static string At(string name) => Path.Combine(Folder, Path.GetFileName(name));
+
+    public static string NewName(string kind, string ext) => $"{kind}-{Guid.NewGuid().ToString("N")[..10]}.{ext}";
+
+    public static string? SaveImage(string base64, bool mask, LcdConfig cfg)
+    {
+        if (base64.Length > MaxImageBytes * 4L / 3 + 16) return null;
+        try
+        {
+            var bytes = Convert.FromBase64String(base64);
+            string ext;
+            using (var ms = new MemoryStream(bytes))
+            using (var img = Image.FromStream(ms))
+                ext = img.RawFormat.Guid == ImageFormat.Gif.Guid ? "gif" : "img";
+            Directory.CreateDirectory(Folder);
+            Prune(cfg);
+            var name = NewName(mask ? "mask" : "background", ext);
+            File.WriteAllBytes(At(name), bytes);
+            return name;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Video arrives from the window frame by frame (the browser can decode it, we can't). Returns the name once complete.</summary>
+    public static string? AddFrame(int index, int total, int delayMs, string base64, LcdConfig cfg)
+    {
+        try
+        {
+            if (index == 0) Incoming.Clear();
+            if (total is < 1 or > MaxFrames || index != Incoming.Count || base64.Length > 700_000) return null;
+            Incoming.Add(Convert.FromBase64String(base64));
+            if (Incoming.Count < total) return null;
+            Prune(cfg);
+            var name = NewName("video", "seq");
+            Directory.CreateDirectory(At(name));
+            for (int i = 0; i < Incoming.Count; i++) File.WriteAllBytes(Path.Combine(At(name), $"{i:000}.jpg"), Incoming[i]);
+            File.WriteAllText(Path.Combine(At(name), "delay.txt"), Math.Clamp(delayMs, 40, 1000).ToString());
+            Incoming.Clear();
+            return name;
+        }
+        catch { Incoming.Clear(); return null; }
+    }
+
+    /// <summary>Delete pictures no theme uses any more.</summary>
+    static void Prune(LcdConfig cfg)
+    {
+        try
+        {
+            var used = cfg.Themes.SelectMany(t => new[] { t.Image, t.Mask }).Where(n => n != null).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in Directory.GetFiles(Folder)) if (!used.Contains(Path.GetFileName(f))) File.Delete(f);
+            foreach (var d in Directory.GetDirectories(Folder)) if (!used.Contains(Path.GetFileName(d))) Directory.Delete(d, true);
+        }
+        catch { }
+    }
+
+    /// <summary>The first frame of a background, small enough to send to the window for cropping.</summary>
+    public static (string Data, int Width, int Height)? Source(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return null;
+        try
+        {
+            var path = At(name);
+            if (Directory.Exists(path)) path = Path.Combine(path, "000.jpg");
+            using var ms = new MemoryStream(File.ReadAllBytes(path));
+            using var img = Image.FromStream(ms);
+            double k = Math.Min(1, 1000.0 / Math.Max(img.Width, img.Height));
+            using var small = new Bitmap(img, Math.Max(1, (int)(img.Width * k)), Math.Max(1, (int)(img.Height * k)));
+            using var output = new MemoryStream();
+            small.Save(output, ImageFormat.Jpeg);
+            return ("data:image/jpeg;base64," + Convert.ToBase64String(output.ToArray()), img.Width, img.Height);
+        }
+        catch { return null; }
+    }
+}
+
 /// <summary>Draws the cooler screen and keeps it fed: the panel drops to its logo if frames stop.</summary>
 public sealed class LcdEngine : IDisposable
 {
-    const int MaxImageBytes = 8 * 1024 * 1024, MaxGifFrames = 90;
+    const int MaxFrames = 90;
 
     readonly Func<LcdConfig> _cfg;
     readonly Func<List<LcdReading>> _readings;
     readonly Func<bool> _watched;
+    readonly Action<string, int, int, Dictionary<string, float[]>> _preview;
+    readonly AutoResetEvent _wake = new(false);
     readonly LcdPanel _panel = new();
     readonly Thread _thread;
     volatile bool _stop, _reinit;
@@ -29,15 +116,15 @@ public sealed class LcdEngine : IDisposable
     public string Status { get; private set; } = "starting";
     public bool Connected { get; private set; }
     public bool TrccRunning { get; private set; }
-    public string? Preview { get; private set; }
     public int Width => _panel.Width;
     public int Height => _panel.Height;
     public int Pm => _panel.Pm;
     public int Sub => _panel.Sub;
 
-    public LcdEngine(Func<LcdConfig> cfg, Func<List<LcdReading>> readings, Func<bool> watched)
+    public LcdEngine(Func<LcdConfig> cfg, Func<List<LcdReading>> readings, Func<bool> watched,
+        Action<string, int, int, Dictionary<string, float[]>> preview)
     {
-        _cfg = cfg; _readings = readings; _watched = watched;
+        _cfg = cfg; _readings = readings; _watched = watched; _preview = preview;
         _thread = new Thread(Run) { IsBackground = true, Name = "FanDeck screen" };
     }
 
@@ -46,32 +133,21 @@ public sealed class LcdEngine : IDisposable
     /// <summary>Back from sleep/hibernation: the screen lost power, so open it again.</summary>
     public void Reinit() => _reinit = true;
 
-    static string ImageFolder => Path.Combine(AppConfig.FolderPath, "lcd");
+    /// <summary>Something changed: draw it now rather than on the next beat.</summary>
+    public void Poke() { _resend = true; _wake.Set(); }
+    volatile bool _resend;
 
-    /// <summary>Keep the picture the user chose. Returns its file name, or null if it isn't a usable image.</summary>
-    public static string? SaveImage(string base64)
+    public static string[] Fonts()
     {
-        if (base64.Length > MaxImageBytes * 4L / 3 + 16) return null;
-        try
-        {
-            var bytes = Convert.FromBase64String(base64);
-            string ext;
-            using (var ms = new MemoryStream(bytes))
-            using (var img = Image.FromStream(ms))
-                ext = img.RawFormat.Guid == ImageFormat.Gif.Guid ? "gif" : "img";
-            Directory.CreateDirectory(ImageFolder);
-            foreach (var old in Directory.GetFiles(ImageFolder, "background-*")) File.Delete(old);
-            var name = $"background-{DateTime.UtcNow.Ticks:x}.{ext}";
-            File.WriteAllBytes(Path.Combine(ImageFolder, name), bytes);
-            return name;
-        }
-        catch { return null; }
+        try { using var installed = new InstalledFontCollection(); return installed.Families.Select(f => f.Name).ToArray(); }
+        catch { return new[] { "Segoe UI" }; }
     }
 
     void Run()
     {
         var lastOpen = DateTime.MinValue;
-        var lastPreview = DateTime.MinValue;
+        var lastPreview = "";
+        var lastPreviewAt = DateTime.MinValue;
         while (!_stop)
         {
             int wait = 500;
@@ -89,20 +165,28 @@ public sealed class LcdEngine : IDisposable
                     else TrccRunning = false;
                 }
 
-                if (_panel.IsOpen || _watched())
+                if (c.Active is { } theme && (_panel.IsOpen || _watched()))
                 {
-                    int w = _panel.Width > 0 ? _panel.Width : 480, h = _panel.Height > 0 ? _panel.Height : 480;
-                    using var frame = Render(c, w, h, out int? animationMs);
+                    int w = _panel.Width > 0 ? _panel.Width : 854, h = _panel.Height > 0 ? _panel.Height : 480;
+                    using var frame = Render(c, theme, w, h, out int? animationMs, out var boxes);
                     if (animationMs is int ms) wait = ms;
 
-                    if (_watched() && DateTime.UtcNow - lastPreview > TimeSpan.FromMilliseconds(900))
+                    // The window gets the upright picture, only when it differs, a few times a second at most.
+                    if (_watched() && (_resend || DateTime.UtcNow - lastPreviewAt > TimeSpan.FromMilliseconds(400)))
                     {
-                        lastPreview = DateTime.UtcNow;
-                        Preview = Thumbnail(frame);
+                        using var out_ = new MemoryStream();
+                        frame.Save(out_, ImageFormat.Jpeg);
+                        var data = "data:image/jpeg;base64," + Convert.ToBase64String(out_.ToArray());
+                        if (_resend || data != lastPreview || DateTime.UtcNow - lastPreviewAt > TimeSpan.FromSeconds(3))
+                        {
+                            _resend = false;
+                            lastPreview = data; lastPreviewAt = DateTime.UtcNow;
+                            _preview(data, frame.Width, frame.Height, boxes);
+                        }
                     }
                     if (_panel.IsOpen)
                     {
-                        // Rotation is for how the cooler is mounted, so the preview above stays upright.
+                        // Rotation is for how the cooler is mounted, so the preview stays upright.
                         frame.RotateFlip(c.Rotate switch { 90 => RotateFlipType.Rotate90FlipNone, 180 => RotateFlipType.Rotate180FlipNone, 270 => RotateFlipType.Rotate270FlipNone, _ => RotateFlipType.RotateNoneFlipNone });
                         if (_panel.Send(frame)) { Connected = true; Status = "running"; }
                         else { Connected = false; Status = "reconnecting"; _panel.Close(); }
@@ -110,17 +194,8 @@ public sealed class LcdEngine : IDisposable
                 }
             }
             catch (Exception ex) { Connected = false; Status = "error: " + ex.Message; _panel.Close(); wait = 1000; }
-            Thread.Sleep(wait);
+            _wake.WaitOne(wait);
         }
-    }
-
-    static string Thumbnail(Bitmap frame)
-    {
-        double k = 280.0 / Math.Max(frame.Width, frame.Height);
-        using var small = new Bitmap(frame, (int)(frame.Width * k), (int)(frame.Height * k));
-        using var ms = new MemoryStream();
-        small.Save(ms, ImageFormat.Jpeg);
-        return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
     }
 
     // --- drawing -------------------------------------------------------------------
@@ -131,69 +206,36 @@ public sealed class LcdEngine : IDisposable
         catch { return fallback; }
     }
 
-    Bitmap Render(LcdConfig c, int panelW, int panelH, out int? animationMs)
+    Bitmap Render(LcdConfig c, LcdTheme theme, int panelW, int panelH, out int? animationMs, out Dictionary<string, float[]> boxes)
     {
         bool sideways = c.Rotate is 90 or 270;
         int w = sideways ? panelH : panelW, h = sideways ? panelW : panelH;
         var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        g.Clear(Hex(c.Background, Color.Black));
-        animationMs = DrawBackground(g, c, w, h);
+        g.Clear(Hex(theme.Background, Color.Black));
+        animationMs = DrawBackground(g, theme, w, h);
 
-        var text = Hex(c.TextColor, Color.White);
-        var accent = Hex(c.Accent, Color.LimeGreen);
-        float s = Math.Min(w, h) / 480f;
-        var all = _readings();
-        var items = c.Items.Select(i => (Item: i, R: all.FirstOrDefault(r => r.Id == i.Sensor))).Where(x => x.R != null).Take(4).ToList();
-        string Name((LcdItem Item, LcdReading? R) x) => string.IsNullOrWhiteSpace(x.Item.Label) ? x.R!.Label : x.Item.Label!;
+        // A theme designed for another size is scaled to fit, centred.
+        float k = Math.Min(w / (float)Math.Max(1, theme.Width), h / (float)Math.Max(1, theme.Height));
+        float ox = (w - theme.Width * k) / 2, oy = (h - theme.Height * k) / 2;
+        g.TranslateTransform(ox, oy);
+        g.ScaleTransform(k, k);
 
-        switch (c.Layout)
+        if (theme.MaskOn && Mask(theme.Mask) is { } mask)
+            g.DrawImage(mask, (float)theme.MaskX - mask.Width / 2f, (float)theme.MaskY - mask.Height / 2f, mask.Width, mask.Height);
+
+        boxes = new();
+        var readings = _readings().ToDictionary(r => r.Id);
+        foreach (var e in theme.Elements)
         {
-            case "clock":
-            {
-                var now = DateTime.Now;
-                Text(g, now.ToString("HH:mm"), 170 * s, text, new RectangleF(0, h * 0.18f, w, h * 0.45f));
-                Text(g, now.ToString("dddd d MMMM"), 34 * s, accent, new RectangleF(0, h * 0.62f, w, h * 0.14f));
-                break;
-            }
-            case "gauge" when items.Count > 0:
-            {
-                var r = items[0].R!;
-                float d = Math.Min(w, h) * 0.86f, x = (w - d) / 2, y = (h - d) / 2;
-                using var track = new Pen(Color.FromArgb(70, text), 28 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                using var fill = new Pen(accent, 28 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawArc(track, x, y, d, d, 135, 270);
-                float part = Math.Clamp((r.Value ?? 0) / r.Max, 0, 1);
-                if (part > 0) g.DrawArc(fill, x, y, d, d, 135, 270 * part);
-                Text(g, Number(r), 150 * s, text, new RectangleF(x, y + d * 0.22f, d, d * 0.42f));
-                Text(g, r.Unit, 36 * s, accent, new RectangleF(x, y + d * 0.62f, d, d * 0.12f));
-                Text(g, Name(items[0]), 32 * s, text, new RectangleF(x + d * 0.2f, y + d * 0.76f, d * 0.6f, d * 0.12f));
-                break;
-            }
-            case "sensors":
-            {
-                int n = items.Count;
-                int cols = n <= 1 ? 1 : n == 2 ? (w > h ? 2 : 1) : (w > h * 2 ? n : 2);
-                int rows = Math.Max(1, (int)Math.Ceiling(n / (double)cols));
-                for (int i = 0; i < n; i++)
-                {
-                    float cw = w / (float)cols, ch = h / (float)rows, x = i % cols * cw, y = i / cols * ch;
-                    if (n == 3 && i == 2 && cols == 2) x = (w - cw) / 2;
-                    var r = items[i].R!;
-                    Text(g, Name(items[i]), 30 * s, accent, new RectangleF(x + 8 * s, y + ch * 0.08f, cw - 16 * s, ch * 0.18f));
-                    Text(g, Number(r) + (r.Unit == "RPM" ? "" : r.Unit == "%" ? "%" : "°"), 92 * s, text, new RectangleF(x + 4 * s, y + ch * 0.27f, cw - 8 * s, ch * 0.5f));
-                    var bar = new RectangleF(x + cw * 0.14f, y + ch * 0.81f, cw * 0.72f, 10 * s);
-                    using var back = new SolidBrush(Color.FromArgb(70, text));
-                    using var front = new SolidBrush(accent);
-                    g.FillRectangle(back, bar);
-                    g.FillRectangle(front, bar.X, bar.Y, bar.Width * Math.Clamp((r.Value ?? 0) / r.Max, 0, 1), bar.Height);
-                }
-                break;
-            }
+            var size = DrawElement(g, c, theme, e, readings);
+            boxes[e.Id] = new[] { (ox + (float)(e.X - size.Width / 2) * k) / w, (oy + (float)(e.Y - size.Height / 2) * k) / h, size.Width * k / w, size.Height * k / h };
         }
 
+        g.ResetTransform();
         if (c.Brightness < 100)
         {
             using var shade = new SolidBrush(Color.FromArgb((int)(255 * (100 - Math.Clamp(c.Brightness, 0, 100)) / 100), Color.Black));
@@ -202,27 +244,100 @@ public sealed class LcdEngine : IDisposable
         return bmp;
     }
 
-    static string Number(LcdReading r) => r.Value is float v ? Math.Round(v).ToString("0") : "–";
+    static string Number(LcdReading? r) => r?.Value is float v ? Math.Round(v).ToString("0") : "–";
 
-    /// <summary>Centred text, shrunk if it would not fit its box.</summary>
-    static void Text(Graphics g, string s, float size, Color color, RectangleF box)
+    static string Time(string? format, string fallback)
     {
-        if (s.Length == 0) return;
-        using var format = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-        using var probe = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel);
-        var need = g.MeasureString(s, probe, int.MaxValue, format);
-        float k = Math.Min(1, Math.Min(box.Width / need.Width, box.Height / need.Height));
-        using var font = new Font("Segoe UI", Math.Max(6, size * k), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var shadow = new SolidBrush(Color.FromArgb(150, Color.Black));
-        using var brush = new SolidBrush(color);
-        g.DrawString(s, font, shadow, new RectangleF(box.X + 2, box.Y + 2, box.Width, box.Height), format);
-        g.DrawString(s, font, brush, box, format);
+        var f = string.IsNullOrWhiteSpace(format) ? fallback : format;
+        bool upper = f == "DDD";
+        try
+        {
+            var text = DateTime.Now.ToString(upper ? "ddd" : f, CultureInfo.InvariantCulture);
+            return upper ? text.ToUpperInvariant() : text;
+        }
+        catch (FormatException) { return "?"; }
     }
 
-    int? DrawBackground(Graphics g, LcdConfig c, int w, int h)
+    static SizeF DrawElement(Graphics g, LcdConfig c, LcdTheme theme, LcdElement e, Dictionary<string, LcdReading> readings)
     {
-        var key = $"{c.Image}|{w}x{h}";
-        if (key != _bgKey) LoadBackground(c.Image, w, h, key);
+        var color = Hex(e.Color, Color.White);
+        float x = (float)e.X, y = (float)e.Y, size = (float)Math.Clamp(e.Size, 4, 2000);
+        LcdReading? r = e.Sensor != null && readings.TryGetValue(e.Sensor, out var found) ? found : null;
+        float part = r == null ? 0 : Math.Clamp((r.Value ?? 0) / r.Max, 0, 1);
+        switch (e.Type)
+        {
+            case "gauge":
+            {
+                float stroke = Math.Max(4, size * 0.08f), d = size - stroke;
+                using var track = new Pen(Color.FromArgb(70, color), stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                using var fill = new Pen(color, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawArc(track, x - d / 2, y - d / 2, d, d, 135, 270);
+                if (part > 0) g.DrawArc(fill, x - d / 2, y - d / 2, d, d, 135, 270 * part);
+                return new SizeF(size, size);
+            }
+            case "bar":
+            {
+                float height = Math.Max(4, size / 14);
+                using var back = new SolidBrush(Color.FromArgb(70, color));
+                using var front = new SolidBrush(color);
+                g.FillRectangle(back, x - size / 2, y - height / 2, size, height);
+                g.FillRectangle(front, x - size / 2, y - height / 2, size * part, height);
+                return new SizeF(size, height);
+            }
+        }
+
+        var text = e.Type switch
+        {
+            "sensor" => Number(r) + (e.ShowUnit && r != null ? (r.Unit is "%" or "°C" or "MB" ? r.Unit : " " + r.Unit) : ""),
+            "time" => Time(e.Format, "HH:mm"),
+            "date" => Time(e.Format, "yyyy/MM/dd"),
+            "weekday" => Time(e.Format, "DDD"),
+            _ => e.Text ?? "",
+        };
+        if (text.Length == 0) return new SizeF(size, size);
+        var style = (e.Bold ? FontStyle.Bold : 0) | (e.Italic ? FontStyle.Italic : 0);
+        using var font = MakeFont(e.Font ?? c.DefaultFont, size, style);
+        using var format = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip };
+        if (theme.Shadow)
+        {
+            using var shadow = new SolidBrush(Color.FromArgb(150, Color.Black));
+            g.DrawString(text, font, shadow, x + 2, y + 2, format);
+        }
+        using var brush = new SolidBrush(color);
+        g.DrawString(text, font, brush, x, y, format);
+        return g.MeasureString(text, font, int.MaxValue, format);
+    }
+
+    static Font MakeFont(string family, float pixels, FontStyle style)
+    {
+        try { return new Font(family, pixels, style, GraphicsUnit.Pixel); }
+        catch (ArgumentException) { return new Font("Segoe UI", pixels, style, GraphicsUnit.Pixel); } // the family lacks that style
+    }
+
+    // --- pictures ------------------------------------------------------------------
+
+    Bitmap? _mask;
+    string? _maskName;
+
+    Bitmap? Mask(string? name)
+    {
+        if (name == _maskName) return _mask;
+        _mask?.Dispose(); _mask = null; _maskName = name;
+        if (string.IsNullOrEmpty(name)) return null;
+        try
+        {
+            using var ms = new MemoryStream(File.ReadAllBytes(LcdAssets.At(name)));
+            using var img = Image.FromStream(ms);
+            _mask = new Bitmap(img);
+        }
+        catch { }
+        return _mask;
+    }
+
+    int? DrawBackground(Graphics g, LcdTheme theme, int w, int h)
+    {
+        var key = $"{theme.Image}|{w}x{h}|{theme.CropX},{theme.CropY},{theme.CropW},{theme.CropH}";
+        if (key != _bgKey) LoadBackground(theme, w, h, key);
         if (_bg.Count == 0) return null;
         if (_bg.Count > 1 && DateTime.UtcNow >= _bgDue)
         {
@@ -230,42 +345,64 @@ public sealed class LcdEngine : IDisposable
             _bgDue = DateTime.UtcNow.AddMilliseconds(_bg[_bgFrame].Ms);
         }
         g.DrawImageUnscaled(_bg[_bgFrame % _bg.Count].Image, 0, 0);
-        if (c.Layout != "picture" && c.Dim > 0)
+        if (theme.Dim > 0)
         {
-            using var shade = new SolidBrush(Color.FromArgb((int)(255 * Math.Clamp(c.Dim, 0, 100) / 100), Color.Black));
+            using var shade = new SolidBrush(Color.FromArgb((int)(255 * Math.Clamp(theme.Dim, 0, 100) / 100), Color.Black));
             g.FillRectangle(shade, 0, 0, w, h);
         }
-        return _bg.Count > 1 ? Math.Clamp(_bg[_bgFrame].Ms, 50, 500) : null;
+        return _bg.Count > 1 ? Math.Clamp(_bg[_bgFrame % _bg.Count].Ms, 40, 500) : null;
     }
 
-    void LoadBackground(string? name, int w, int h, string key)
+    /// <summary>The chosen part of the picture, scaled to the screen.</summary>
+    static Bitmap Scale(Image src, LcdTheme t, int w, int h)
+    {
+        RectangleF from;
+        if (t.CropW > 0 && t.CropH > 0)
+            from = new RectangleF((float)t.CropX * src.Width, (float)t.CropY * src.Height, (float)t.CropW * src.Width, (float)t.CropH * src.Height);
+        else
+        {
+            float k = Math.Max(w / (float)src.Width, h / (float)src.Height); // fill, cropping the overflow
+            from = new RectangleF((src.Width - w / k) / 2, (src.Height - h / k) / 2, w / k, h / k);
+        }
+        var scaled = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(scaled);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.DrawImage(src, new Rectangle(0, 0, w, h), from, GraphicsUnit.Pixel);
+        return scaled;
+    }
+
+    void LoadBackground(LcdTheme theme, int w, int h, string key)
     {
         foreach (var (img, _) in _bg) img.Dispose();
         _bg.Clear(); _bgFrame = 0; _bgKey = key; _bgDue = DateTime.MinValue;
-        if (string.IsNullOrEmpty(name)) return;
+        if (string.IsNullOrEmpty(theme.Image)) return;
         try
         {
-            // GetFileName: the name comes from the config, which the UI can write; never leave our folder.
-            var bytes = File.ReadAllBytes(Path.Combine(ImageFolder, Path.GetFileName(name)));
-            using var ms = new MemoryStream(bytes);
+            var path = LcdAssets.At(theme.Image);
+            if (Directory.Exists(path)) // video frames
+            {
+                var files = Directory.GetFiles(path, "*.jpg").OrderBy(f => f).ToList();
+                int delay = int.TryParse(File.ReadAllText(Path.Combine(path, "delay.txt")), out var d) ? d : 83;
+                int skip = Math.Max(1, (int)Math.Ceiling(files.Count / (double)MaxFrames));
+                for (int i = 0; i < files.Count; i += skip)
+                {
+                    using var frame = Image.FromFile(files[i]);
+                    _bg.Add((Scale(frame, theme, w, h), delay * skip));
+                }
+                return;
+            }
+            using var ms = new MemoryStream(File.ReadAllBytes(path));
             using var src = Image.FromStream(ms);
             var dim = src.FrameDimensionsList.Length > 0 ? new FrameDimension(src.FrameDimensionsList[0]) : null;
             int frames = dim == null ? 1 : src.GetFrameCount(dim);
             var delays = src.PropertyIdList.Contains(0x5100) ? src.GetPropertyItem(0x5100)!.Value : null;
-            int step = Math.Max(1, (int)Math.Ceiling(frames / (double)MaxGifFrames));
-            float k = Math.Max(w / (float)src.Width, h / (float)src.Height); // cover, cropping the overflow
-            float dw = src.Width * k, dh = src.Height * k;
+            int step = Math.Max(1, (int)Math.Ceiling(frames / (double)MaxFrames));
             for (int i = 0; i < frames; i += step)
             {
                 if (dim != null && frames > 1) src.SelectActiveFrame(dim, i);
-                var scaled = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-                using (var sg = Graphics.FromImage(scaled))
-                {
-                    sg.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    sg.DrawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
-                }
                 int delay = delays != null && delays.Length >= (i + 1) * 4 ? BitConverter.ToInt32(delays, i * 4) * 10 : 100;
-                _bg.Add((scaled, Math.Max(20, delay) * step));
+                _bg.Add((Scale(src, theme, w, h), Math.Max(20, delay) * step));
             }
         }
         catch { }
@@ -274,8 +411,10 @@ public sealed class LcdEngine : IDisposable
     public void Dispose()
     {
         _stop = true;
+        _wake.Set();
         try { _thread.Join(1500); } catch { }
         _panel.Dispose();
+        _mask?.Dispose();
         foreach (var (img, _) in _bg) img.Dispose();
         _bg.Clear();
     }

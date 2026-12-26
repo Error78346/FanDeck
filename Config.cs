@@ -114,31 +114,64 @@ public class AutoSwitch
 }
 
 /// <summary>One RGB header/zone: the user's name for it and how many LEDs are on it.</summary>
-/// <summary>One reading on the cooler screen.</summary>
-public class LcdItem
+/// <summary>One thing placed on the cooler screen. X/Y are its centre in screen pixels.</summary>
+public class LcdElement
 {
-    public string Sensor { get; set; } = "";
-    public string? Label { get; set; }
+    public string Id { get; set; } = Curve.NewId();
+    /// <summary>"text", "sensor", "time", "date", "weekday", "gauge" or "bar".</summary>
+    public string Type { get; set; } = "text";
+    public double X { get; set; }
+    public double Y { get; set; }
+    /// <summary>Text height in pixels; a gauge's diameter; a bar's width.</summary>
+    public double Size { get; set; } = 48;
+    /// <summary>Null = the default font.</summary>
+    public string? Font { get; set; }
+    public bool Bold { get; set; }
+    public bool Italic { get; set; }
+    public string Color { get; set; } = "#ffffff";
+    public string? Text { get; set; }
+    public string? Sensor { get; set; }
+    /// <summary>Date/time format string.</summary>
+    public string? Format { get; set; }
+    public bool ShowUnit { get; set; } = true;
+}
+
+public class LcdTheme
+{
+    public string Id { get; set; } = Curve.NewId();
+    public string Name { get; set; } = "Theme";
+    public int Width { get; set; } = 480;
+    public int Height { get; set; } = 854;
+    public string Background { get; set; } = "#0d0f10";
+    /// <summary>File (or folder of video frames) in the lcd folder.</summary>
+    public string? Image { get; set; }
+    /// <summary>Part of the picture shown, as fractions of it. CropW 0 = fill the screen, centred.</summary>
+    public double CropX { get; set; }
+    public double CropY { get; set; }
+    public double CropW { get; set; }
+    public double CropH { get; set; }
+    public double Dim { get; set; }
+    /// <summary>A transparent picture drawn over the background, centred on MaskX/MaskY.</summary>
+    public string? Mask { get; set; }
+    public bool MaskOn { get; set; }
+    public double MaskX { get; set; }
+    public double MaskY { get; set; }
+    public bool Shadow { get; set; } = true;
+    public List<LcdElement> Elements { get; set; } = new();
 }
 
 /// <summary>What the CPU cooler's little screen shows.</summary>
 public class LcdConfig
 {
     public bool Enabled { get; set; }
-    /// <summary>"sensors", "gauge", "clock" or "picture".</summary>
-    public string Layout { get; set; } = "sensors";
-    public List<LcdItem> Items { get; set; } = new();
-    public string Background { get; set; } = "#0d0f10";
-    public string Accent { get; set; } = "#22c55e";
-    public string TextColor { get; set; } = "#ffffff";
-    /// <summary>File name of the background picture or GIF in the lcd folder.</summary>
-    public string? Image { get; set; }
-    /// <summary>How much to darken the picture behind the readings, %.</summary>
-    public double Dim { get; set; } = 35;
     public double Brightness { get; set; } = 100;
-    public int Rotate { get; set; }
-    /// <summary>Set once the default readings have been filled in.</summary>
-    public bool Prepared { get; set; }
+    public int Rotate { get; set; } = 90;
+    public string DefaultFont { get; set; } = "Segoe UI";
+    public string? ActiveThemeId { get; set; }
+    public List<LcdTheme> Themes { get; set; } = new();
+
+    [JsonIgnore]
+    public LcdTheme? Active => Themes.FirstOrDefault(t => t.Id == ActiveThemeId) ?? Themes.FirstOrDefault();
 }
 
 public class LightZone

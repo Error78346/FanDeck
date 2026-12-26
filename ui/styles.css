@@ -338,15 +338,41 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .leds { display: flex; flex-wrap: wrap; gap: 4px; user-select: none; touch-action: none; }
 .led { width: 30px; height: 30px; padding: 0; border: 1px solid #555; border-radius: 50%; background: #111; color: #777; font-size: 10px; cursor: crosshair; }
 .led.lit { background: var(--led); border-color: #fff8; color: #000; text-shadow: 0 0 3px #fff, 0 0 3px #fff; }
-/* ---------- cooler screen ---------- */
-.screen-cols { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
-.screen-preview { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.screen-preview img { width: 280px; min-height: 120px; background: #000; border-radius: 8px; border: 6px solid #111; }
-.screen-opts { flex: 1; min-width: 360px; max-width: 560px; }
-.screen-item { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
-.screen-item select { flex: 2; min-width: 0; }
-.screen-item input { flex: 1; min-width: 0; }
-.screen-colours { display: flex; gap: 18px; margin: 10px 0; }
-.screen-colours input[type=color] { width: 34px; height: 26px; padding: 0; border: 1px solid #555; border-radius: 4px; background: none; }
-.screen-file { display: flex; gap: 6px; }
+/* ---------- cooler screen editor ---------- */
+.scr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 12px; background: var(--card); border: 1px solid #3a3a3a; border-radius: 6px; }
+.scr-bar select { flex: none; width: auto; min-width: 180px; }
+.scr-bar .sp { flex: 1; }
+.scr-bar .icon-btn svg { width: 18px; height: 18px; }
+.scr-cols { display: flex; align-items: flex-start; gap: 16px; }
+.scr-stage-wrap { position: sticky; top: 0; flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.scr-stage { position: relative; background: #000; border: 6px solid #0a0a0a; border-radius: 12px; box-sizing: content-box; user-select: none; touch-action: none; overflow: hidden; outline: none; }
+.scr-stage img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.scr-h { position: absolute; border: 1px dashed rgba(255,255,255,.28); border-radius: 3px; cursor: move; min-width: 14px; min-height: 14px; }
+.scr-h:hover { border-color: #fff; background: rgba(255,255,255,.08); }
+.scr-h.on { border: 2px solid var(--accent-hi); background: rgba(34,197,94,.14); }
+.scr-guide { position: absolute; background: var(--accent-hi); pointer-events: none; display: none; }
+.scr-guide.v { left: 50%; top: 0; bottom: 0; width: 1px; }
+.scr-guide.h { top: 50%; left: 0; right: 0; height: 1px; }
+.scr-side { flex: 1; min-width: 320px; max-width: 620px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
+.scr-side h4 { margin: 0 0 10px; font-size: 15px; }
+.scr-add { display: flex; flex-wrap: wrap; gap: 6px; }
+.scr-items { display: flex; flex-direction: column; gap: 3px; margin-top: 10px; max-height: 220px; overflow: auto; }
+.scr-item { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 4px; cursor: pointer; text-align: left; background: #232323; }
+.scr-item:hover { background: #2e2e2e; }
+.scr-item.on { background: #1f3a29; box-shadow: inset 3px 0 0 var(--accent-hi); }
+.scr-item b { width: 74px; flex: none; color: var(--muted); font-weight: 400; }
+.scr-item span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-row { display: flex; align-items: center; gap: 10px; min-height: 34px; margin: 4px 0; }
+.scr-row > label:first-child { width: 96px; flex: none; color: #c8c8c8; }
+.scr-row select, .scr-row input[type=text] { flex: 1; min-width: 0; }
+.scr-row input[type=range] { flex: 1; }
+.scr-row input[type=number] { width: 76px; flex: none; }
+.scr-row input[type=color], .scr-bar input[type=color] { width: 42px; height: 28px; flex: none; padding: 0; border: 1px solid #555; border-radius: 4px; background: none; cursor: pointer; }
+.scr-row .val { width: 52px; text-align: right; color: var(--muted); }
+.scr-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.crop-box { position: relative; margin: 0 auto 10px; overflow: hidden; background: #000; touch-action: none; }
+.crop-box img { display: block; width: 100%; height: 100%; pointer-events: none; }
+.crop-rect { position: absolute; border: 2px solid var(--accent-hi); box-shadow: 0 0 0 2000px rgba(0,0,0,.62); cursor: move; }
 label.btn { display: inline-flex; align-items: center; cursor: pointer; }
+.scr-add .btn, .scr-btns .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.scr-add .btn svg { width: 14px; height: 14px; flex: none; }

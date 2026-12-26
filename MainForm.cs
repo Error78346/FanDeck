@@ -157,7 +157,8 @@ public class MainForm : Form
 
     static string LoadUi() => Res("index.html")
         .Replace("<link rel=\"stylesheet\" href=\"styles.css\">", "<style>" + Res("styles.css") + "</style>")
-        .Replace("<script src=\"app.js\"></script>", "<script>" + Res("app.js") + "</script>");
+        .Replace("<script src=\"app.js\"></script>", "<script>" + Res("app.js") + "</script>")
+        .Replace("<script src=\"screen.js\"></script>", "<script>" + Res("screen.js") + "</script>");
 
     void PostToPage(string json)
     {
@@ -258,7 +259,7 @@ public class MainForm : Form
             catch { pipe.Dispose(); await Task.Delay(1500); continue; }
 
             _pipe = pipe;
-            var outQ = System.Threading.Channels.Channel.CreateBounded<string>(new System.Threading.Channels.BoundedChannelOptions(64)
+            var outQ = System.Threading.Channels.Channel.CreateBounded<string>(new System.Threading.Channels.BoundedChannelOptions(256)
                 { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest, SingleReader = true });
             _out = outQ;
             _ = WriteLoop(pipe, outQ); // writes happen off the UI thread, so the window never freezes
