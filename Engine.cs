@@ -74,7 +74,8 @@ public sealed class Engine : IDisposable
         static string Kind(TempSource t) => t.Sensor.Hardware.HardwareType.ToString();
         string? Of(IEnumerable<TempSource> list, string kind, string type, params string[] names)
         {
-            var mine = list.Where(t => Kind(t).StartsWith(kind) && t.Sensor.SensorType.ToString() == type).ToList();
+            var mine = list.Where(t => Kind(t).StartsWith(kind) && t.Sensor.SensorType.ToString() == type)
+                .OrderBy(t => t.Group.Contains("Virtual")).ToList(); // RAM, not the page file
             foreach (var n in names)
                 if (mine.FirstOrDefault(t => t.Sensor.Name.Contains(n, StringComparison.OrdinalIgnoreCase)) is { } hit) return hit.Id;
             return mine.FirstOrDefault()?.Id;
